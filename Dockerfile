@@ -6,7 +6,6 @@ FROM python:3.12-slim AS base
 # invalidated whenever the image runs on a different CPU model).
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     NUMBA_CACHE_DIR=/opt/numba-cache \
     NUMBA_CPU_NAME=generic \
     GBJIT_DATA_DIR=/data
@@ -15,10 +14,17 @@ RUN useradd --create-home --uid 1000 gbjit \
  && mkdir -p /data /opt/numba-cache \
  && chown gbjit /data /opt/numba-cache
 
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PATH="/app/.venv/bin:$PATH"
+
 WORKDIR /app
-COPY pyproject.toml README.md ./
+# Dependencies first (cached layer), then the project itself.
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --extra service --no-install-project
 COPY src ./src
-RUN pip install ".[service]"
+RUN uv sync --locked --no-dev --extra service --no-editable
 
 USER gbjit
 

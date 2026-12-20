@@ -1,35 +1,35 @@
 .PHONY: install test lint fmt types check roms test-roms bench serve docker clean
 
 install:
-	pip install -e ".[dev,service,play]"
+	uv sync --all-extras
 
 test:
-	pytest -q
+	uv run pytest -q
 
 lint:
-	ruff check .
-	ruff format --check .
+	uv run ruff check .
+	uv run ruff format --check .
 
 fmt:
-	ruff check --fix .
-	ruff format .
+	uv run ruff check --fix .
+	uv run ruff format .
 
 types:
-	ty check
+	uv run ty check
 
 check: lint types test
 
 roms:
-	./scripts/fetch_test_roms.sh
+	bash scripts/fetch_test_roms.sh
 
 test-roms: roms
-	gbjit test $$(ls tests/roms/*.gb | grep -v dmg-acid2) --max-frames 6000 -v
+	uv run gbjit test $$(ls tests/roms/*.gb | grep -v dmg-acid2) --max-frames 6000 -v
 
 bench:
-	python benchmarks/bench.py
+	uv run python benchmarks/bench.py
 
 serve:
-	gbjit serve --data-dir data
+	uv run gbjit serve --data-dir data
 
 docker:
 	docker build -t gbjit .

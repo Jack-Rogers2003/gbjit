@@ -14,6 +14,8 @@ dependencies = ["numpy>=1.26", "numba>=0.59"]
 [project.optional-dependencies]
 play = ["pygame>=2.5"]
 service = ["fastapi>=0.110", "uvicorn>=0.29"]
+
+[dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.6", "ty>=0.0.1a1"]
 
 [project.scripts]
@@ -53,3 +55,6 @@ include = ["src", "tests", "benchmarks"]
 
 [tool.ty.rules]
 possibly-unresolved-reference = "error"
+
+[tool.uv]
+default-groups = ["dev"]

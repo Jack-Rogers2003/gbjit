@@ -25,12 +25,12 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 
 ## Quick start
 
-Requires Python 3.10+.
+Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
 git clone <this repo> && cd gbjit
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -e ".[dev,service,play]"
+uv sync --all-extras          # creates .venv with exact, locked versions
+uv run gbjit --help           # or activate .venv and run gbjit directly
 ```
 
 > **First run is slow once.** numba compiles the core on first use (roughly 20-30 s) and caches the machine code on disk. Later runs start in under a second.
@@ -40,7 +40,7 @@ pip install -e ".[dev,service,play]"
 You supply the ROM (none are included or distributed):
 
 ```bash
-gbjit play path/to/your-game.gb            # --scale 3, --turbo to uncap the frame rate
+uv run gbjit play path/to/your-game.gb            # --scale 3, --turbo to uncap the frame rate
 ```
 
 | Key | Action | Key | Action |
@@ -56,7 +56,7 @@ Battery-backed cartridge RAM is saved next to the ROM as `.sav` and reloaded aut
 
 ```bash
 ./scripts/fetch_test_roms.sh                 # downloads community test ROMs into tests/roms/
-gbjit test $(ls tests/roms/*.gb | grep -v dmg-acid2) -v
+uv run gbjit test $(ls tests/roms/*.gb | grep -v dmg-acid2) -v
 ```
 
 ```
@@ -70,7 +70,7 @@ PASSED   instr_timing.gb                      37 frames      1188 fps (20x realt
 ### Run the service
 
 ```bash
-gbjit serve --data-dir data            # http://127.0.0.1:8000  (interactive docs at /docs)
+uv run gbjit serve --data-dir data            # http://127.0.0.1:8000  (interactive docs at /docs)
 ```
 
 ### Run it in a container
@@ -80,7 +80,7 @@ docker compose up --build              # or: docker build -t gbjit . && docker r
 curl localhost:8000/health
 ```
 
-The image compiles the emulator core at build time and bakes the machine code in. It runs as a non-root user, keeps all state under the `/data` volume, and has a health check.
+The image installs the locked dependencies with uv, compiles the emulator core at build time and bakes the machine code in. It runs as a non-root user, keeps all state under the `/data` volume, and has a health check.
 
 ### Use it as a library
 
@@ -185,7 +185,7 @@ flowchart LR
 
 ### Results
 
-Measured with `python benchmarks/bench.py` on a **single shared cloud vCPU** (a deliberately modest machine; expect a modern desktop to be several times faster). The baseline is the *identical source code* run with `NUMBA_DISABLE_JIT=1`, so the difference is purely compilation.
+Measured with `uv run python benchmarks/bench.py` on a **single shared cloud vCPU** (a deliberately modest machine; expect a modern desktop to be several times faster). The baseline is the *identical source code* run with `NUMBA_DISABLE_JIT=1`, so the difference is purely compilation.
 
 | Workload | Pure Python | Compiled | Speed-up | Compiled vs. real hardware |
 |---|---:|---:|---:|---:|
@@ -194,7 +194,7 @@ Measured with `python benchmarks/bench.py` on a **single shared cloud vCPU** (a 
 
 A Game Boy runs at 59.7 fps, so anything above 1x is full speed. Run-to-run variance on a shared machine is around 30%. Cold start (compile) is 20-30 s; with the on-disk cache it is under a second.
 
-Reproduce: `python benchmarks/bench.py [--rom game.gb] [--threads 4]`.
+Reproduce: `uv run python benchmarks/bench.py [--rom game.gb] [--threads 4]`.
 
 ### Design decisions
 
@@ -257,8 +257,8 @@ Targets the original DMG Game Boy. Honest scope:
 ## Testing
 
 ```bash
-pytest                   # ~135 tests, about 10 s once compiled
-pytest -m blargg         # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
+uv run pytest            # ~135 tests, about 10 s once compiled
+uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
 ```
 
 | Layer | What it covers |
@@ -277,7 +277,7 @@ Test ROMs are downloaded by a script and never committed.
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four jobs:
 
-1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`.
+1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`, all via `uv run` against the committed `uv.lock`.
 2. **Unit tests** on Python 3.10, 3.11 and 3.12, with the compiled kernels cached between runs.
 3. **Hardware test ROMs**: downloads the community ROMs and runs them through `gbjit test` (the headless runner) and as pytest cases.
 4. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.
@@ -293,13 +293,13 @@ src/gbjit/
   cli.py  display.py                            command line and pygame front-end
   service/  app.py  storage.py  sessions.py     HTTP service
 tests/  benchmarks/  scripts/  docs/
-Dockerfile  docker-compose.yml  Makefile  pyproject.toml
+Dockerfile  docker-compose.yml  Makefile  pyproject.toml  uv.lock
 ```
 
 ## Development
 
 ```bash
-make install     # editable install with all extras
+make install     # uv sync --all-extras
 make check       # ruff + ty + pytest
 make fmt         # apply ruff fixes and formatting
 make test-roms   # fetch and run the hardware test ROMs
