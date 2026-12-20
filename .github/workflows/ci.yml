@@ -15,14 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-          cache: pip
-      - run: pip install -e ".[dev,service,play]"
-      - run: ruff check .
-      - run: ruff format --check .
-      - run: ty check
+          enable-cache: true
+      - run: uv sync --locked --all-extras
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run ty check
 
   test:
     name: Unit tests (Python ${{ matrix.python }})
@@ -33,19 +33,19 @@ jobs:
         python: ["3.10", "3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python }}
-          cache: pip
+          enable-cache: true
       - name: Cache compiled numba kernels
         uses: actions/cache@v4
         with:
           path: .numba-cache
           key: numba-${{ matrix.python }}-${{ hashFiles('src/gbjit/**/*.py') }}
           restore-keys: numba-${{ matrix.python }}-
-      - run: pip install -e ".[dev,service]"
+      - run: uv sync --locked --extra service
       - name: Run tests (test ROMs are skipped here, see the next job)
-        run: pytest -q
+        run: uv run pytest -q
         env:
           NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba-cache
 
@@ -55,17 +55,17 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-          cache: pip
-      - run: pip install -e ".[dev,service]"
+          enable-cache: true
+      - run: uv sync --locked --extra service
       - name: Download community test ROMs
         run: bash scripts/fetch_test_roms.sh
       - name: Run the ROMs through the headless runner
-        run: gbjit test $(ls tests/roms/*.gb | grep -v dmg-acid2) --max-frames 6000 -v
+        run: uv run gbjit test $(ls tests/roms/*.gb | grep -v dmg-acid2) --max-frames 6000 -v
       - name: Same ROMs as pytest cases (per-ROM reporting)
-        run: pytest -q -m blargg
+        run: uv run pytest -q -m blargg
 
   container:
     name: Container image builds and serves
