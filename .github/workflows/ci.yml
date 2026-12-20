@@ -61,7 +61,7 @@ jobs:
           cache: pip
       - run: pip install -e ".[dev,service]"
       - name: Download community test ROMs
-        run: ./scripts/fetch_test_roms.sh
+        run: bash scripts/fetch_test_roms.sh
       - name: Run the ROMs through the headless runner
         run: gbjit test $(ls tests/roms/*.gb | grep -v dmg-acid2) --max-frames 6000 -v
       - name: Same ROMs as pytest cases (per-ROM reporting)
