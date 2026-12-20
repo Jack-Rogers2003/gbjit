@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+data/
+*.sav
+*.state
+# Test ROMs are downloaded by scripts/fetch_test_roms.sh and never committed.
+tests/roms/
+*.gb
+*.gbc

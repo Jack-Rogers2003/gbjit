@@ -1,0 +1,29 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "gbjit: play ROM",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "gbjit.cli",
+      "args": ["play", "${input:rom}"],
+      "justMyCode": true
+    },
+    {
+      "name": "gbjit: serve",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "gbjit.cli",
+      "args": ["serve", "--data-dir", "data"]
+    },
+    {
+      "name": "gbjit: serve (pure Python, debuggable core)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "gbjit.cli",
+      "args": ["serve", "--data-dir", "data"],
+      "env": { "NUMBA_DISABLE_JIT": "1" }
+    }
+  ],
+  "inputs": [{ "id": "rom", "type": "promptString", "description": "Path to a .gb ROM" }]
+}

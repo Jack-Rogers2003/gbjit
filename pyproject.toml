@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gbjit"
+version = "0.1.0"
+description = "A Game Boy emulator with a numba-compiled core, a headless test runner and an HTTP service."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["numpy>=1.26", "numba>=0.59"]
+
+[project.optional-dependencies]
+play = ["pygame>=2.5"]
+service = ["fastapi>=0.110", "uvicorn>=0.29"]
+dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.6", "ty>=0.0.1a1"]
+
+[project.scripts]
+gbjit = "gbjit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = ["ignore:Using `httpx` with"]
+markers = [
+    "blargg: runs real test ROMs from tests/roms (see scripts/fetch_test_roms.sh)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests", "benchmarks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "PT", "RUF"]
+ignore = ["UP037", "PT018"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.ty.src]
+include = ["src", "tests", "benchmarks"]
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"

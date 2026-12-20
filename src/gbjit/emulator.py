@@ -1,0 +1,276 @@
+"""Python-facing wrapper around the compiled core."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+from typing import Final
+
+import numpy as np
+from numpy.typing import NDArray
+
+from . import core
+from ._views import handle
+from .cartridge import Cartridge, CartridgeError
+from .cpu import cpu_step
+from .mmu import mbc_update, rb, wb
+from .ppu import mode_length, update_stat
+from .state import (
+    BUTTONS,
+    CYCLES,
+    DIV_COUNTER,
+    FRAMES,
+    IME,
+    JOY,
+    MBC_B1,
+    MBC_KIND,
+    MEM_SIZE,
+    PC,
+    PPU_MODE,
+    PPU_NEXT,
+    R_A,
+    R_B,
+    R_C,
+    R_D,
+    R_E,
+    R_F,
+    R_H,
+    R_L,
+    RAM_ENABLE,
+    RAM_SIZE,
+    ROM_BANKS,
+    SCREEN_H,
+    SCREEN_W,
+    SERIAL_BASE,
+    SERIAL_LEN,
+    SP,
+    STATE_SIZE,
+)
+
+# Classic green-tinted DMG palette, light to dark.
+PALETTE: Final = np.array(
+    [[0xE0, 0xF8, 0xD0], [0x88, 0xC0, 0x70], [0x34, 0x68, 0x56], [0x08, 0x18, 0x20]],
+    dtype=np.uint8,
+)
+
+_STATE_VERSION = 1
+
+# Register values after the DMG boot ROM has finished.
+_POST_BOOT_IO: Final = {
+    0xFF00: 0xCF, 0xFF02: 0x7E, 0xFF07: 0xF8, 0xFF0F: 0xE1, 0xFF10: 0x80,
+    0xFF11: 0xBF, 0xFF12: 0xF3, 0xFF14: 0xBF, 0xFF16: 0x3F, 0xFF19: 0xBF,
+    0xFF1A: 0x7F, 0xFF1B: 0xFF, 0xFF1C: 0x9F, 0xFF1E: 0xBF, 0xFF20: 0xFF,
+    0xFF23: 0xBF, 0xFF24: 0x77, 0xFF25: 0xF3, 0xFF26: 0xF1, 0xFF40: 0x91,
+    0xFF47: 0xFC, 0xFF48: 0xFF, 0xFF49: 0xFF,
+}  # fmt: skip
+
+_REG_INDEX: Final = {
+    "A": R_A, "F": R_F, "B": R_B, "C": R_C, "D": R_D, "E": R_E, "H": R_H,
+    "L": R_L, "SP": SP, "PC": PC,
+}  # fmt: skip
+
+
+class StateError(ValueError):
+    """Raised when a save state does not match the loaded ROM or is corrupt."""
+
+
+class GameBoy:
+    """A Game Boy (DMG) with a cartridge inserted and the boot ROM skipped."""
+
+    def __init__(self, rom: bytes | bytearray | NDArray[np.uint8]) -> None:
+        data = bytes(rom)
+        self.cartridge = Cartridge.parse(data)
+        cart = self.cartridge
+        self._rom_sha = cart.sha256
+
+        padded = np.zeros(cart.rom_banks * 0x4000, dtype=np.uint8)
+        padded[: len(data)] = np.frombuffer(data, dtype=np.uint8)
+        self.rom: NDArray[np.uint8] = padded
+        self.ram: NDArray[np.uint8] = np.zeros(cart.ram_size, dtype=np.uint8)
+        self.mem: NDArray[np.uint8] = np.zeros(MEM_SIZE, dtype=np.uint8)
+        self.s: NDArray[np.int64] = np.zeros(STATE_SIZE, dtype=np.int64)
+        self.fb: NDArray[np.uint8] = np.zeros(SCREEN_W * SCREEN_H, dtype=np.uint8)
+        # Handles are created once: the arrays are never reallocated, only
+        # modified in place, so the addresses stay valid for the object's life.
+        self._h = (
+            handle(self.mem),
+            handle(self.rom),
+            handle(self.ram),
+            handle(self.s),
+            handle(self.fb),
+            self.rom.size,
+            self.ram.size,
+        )
+        self.reset()
+
+    # ------------------------------------------------------------------ setup
+    def reset(self) -> None:
+        cart = self.cartridge
+        self.mem.fill(0)
+        self.s.fill(0)
+        self.fb.fill(0)
+        for addr, value in _POST_BOOT_IO.items():
+            self.mem[addr] = value
+        s = self.s
+        s[R_A], s[R_F], s[R_B], s[R_C] = 0x01, 0xB0, 0x00, 0x13
+        s[R_D], s[R_E], s[R_H], s[R_L] = 0x00, 0xD8, 0x01, 0x4D
+        s[SP] = 0xFFFE
+        s[PC] = 0x0100
+        s[MBC_KIND] = cart.mbc
+        s[ROM_BANKS] = cart.rom_banks
+        s[RAM_SIZE] = cart.ram_size
+        s[MBC_B1] = 1
+        s[RAM_ENABLE] = 1 if cart.mbc == 0 else 0
+        mbc_update(s)
+        s[DIV_COUNTER] = 0xABCC
+        s[PPU_MODE] = 1
+        self.mem[0xFF44] = 153
+        s[PPU_NEXT] = mode_length(1)
+        update_stat(self.mem, s)
+
+    # -------------------------------------------------------------- execution
+    def run_frame(self) -> None:
+        """Emulate until the next VBlank."""
+        core.run_frame(*self._h)
+
+    def run_frames(self, n: int) -> None:
+        """Emulate ``n`` frames in a single call into compiled code."""
+        core.run_frames(*self._h, n)
+
+    def step(self, n: int = 1) -> int:
+        """Execute ``n`` instructions; returns elapsed T-cycles."""
+        return int(core.run_instructions(*self._h, n))
+
+    def cpu_only_step(self) -> int:
+        """Execute one instruction without advancing timer/PPU."""
+        return int(cpu_step(self.mem, self.rom, self.ram, self.s))
+
+    # ------------------------------------------------------------ introspection
+    @property
+    def frames(self) -> int:
+        return int(self.s[FRAMES])
+
+    @property
+    def cycles(self) -> int:
+        return int(self.s[CYCLES])
+
+    @property
+    def pc(self) -> int:
+        return int(self.s[PC])
+
+    @property
+    def ime(self) -> bool:
+        return bool(self.s[IME])
+
+    def reg(self, name: str) -> int:
+        name = name.upper()
+        if name in ("AF", "BC", "DE", "HL"):
+            hi, lo = name[0], name[1]
+            return (int(self.s[_REG_INDEX[hi]]) << 8) | int(self.s[_REG_INDEX[lo]])
+        return int(self.s[_REG_INDEX[name]])
+
+    def set_reg(self, name: str, value: int) -> None:
+        name = name.upper()
+        if name in ("AF", "BC", "DE", "HL"):
+            self.s[_REG_INDEX[name[0]]] = (value >> 8) & 0xFF
+            self.s[_REG_INDEX[name[1]]] = value & 0xFF
+        else:
+            self.s[_REG_INDEX[name]] = value
+
+    def read(self, addr: int) -> int:
+        return int(rb(self.mem, self.rom, self.ram, self.s, addr & 0xFFFF))
+
+    def write(self, addr: int, value: int) -> None:
+        wb(self.mem, self.rom, self.ram, self.s, addr & 0xFFFF, value & 0xFF)
+
+    def serial_output(self) -> bytes:
+        n = int(self.s[SERIAL_LEN])
+        return bytes(self.mem[SERIAL_BASE : SERIAL_BASE + n])
+
+    # ------------------------------------------------------------------ video
+    def shades(self) -> NDArray[np.uint8]:
+        """Framebuffer as a ``(144, 160)`` array of shade indices 0-3."""
+        return self.fb.reshape(SCREEN_H, SCREEN_W)
+
+    def rgb(self) -> NDArray[np.uint8]:
+        """Framebuffer as ``(144, 160, 3)`` RGB, via a 4-entry lookup table."""
+        return PALETTE[self.shades()]
+
+    def screen_hash(self) -> str:
+        return hashlib.sha256(self.fb.tobytes()).hexdigest()
+
+    # ------------------------------------------------------------------ input
+    def set_buttons(self, pressed: int) -> None:
+        """Set the full button bitmask (see :data:`gbjit.state.BUTTONS`)."""
+        newly = pressed & ~int(self.s[JOY])
+        self.s[JOY] = pressed
+        if newly:
+            self.mem[0xFF0F] |= 0x10  # joypad interrupt
+
+    def press(self, *names: str) -> None:
+        self.set_buttons(int(self.s[JOY]) | _mask(names))
+
+    def release(self, *names: str) -> None:
+        self.set_buttons(int(self.s[JOY]) & ~_mask(names))
+
+    # ----------------------------------------------------------------- saving
+    def save_ram(self) -> bytes:
+        """Battery-backed cartridge RAM (what a ``.sav`` file contains)."""
+        return self.ram.tobytes()
+
+    def load_ram(self, data: bytes) -> None:
+        if len(data) != len(self.ram):
+            raise StateError(f"save RAM is {len(data)} bytes, expected {len(self.ram)}")
+        self.ram[:] = np.frombuffer(data, dtype=np.uint8)
+
+    def save_state(self) -> bytes:
+        """Serialize the complete machine. The state is just three flat arrays,
+        so this is a compressed memory dump rather than field-by-field code."""
+        buf = io.BytesIO()
+        np.savez_compressed(
+            buf,
+            version=np.int64(_STATE_VERSION),
+            rom_sha=np.frombuffer(self._rom_sha.encode(), dtype=np.uint8),
+            mem=self.mem,
+            ram=self.ram,
+            s=self.s,
+            fb=self.fb,
+        )
+        return buf.getvalue()
+
+    def load_state(self, blob: bytes) -> None:
+        try:
+            with np.load(io.BytesIO(blob), allow_pickle=False) as npz:
+                version = int(npz["version"])
+                sha = bytes(npz["rom_sha"]).decode()
+                mem, ram, s, fb = npz["mem"], npz["ram"], npz["s"], npz["fb"]
+        except Exception as exc:  # untrusted blob: any parse failure is a StateError
+            raise StateError(f"unreadable save state: {exc}") from exc
+        if version != _STATE_VERSION:
+            raise StateError(f"unsupported save-state version {version}")
+        if sha != self._rom_sha:
+            raise StateError("save state belongs to a different ROM")
+        if (
+            mem.shape != self.mem.shape
+            or ram.shape != self.ram.shape
+            or s.shape != self.s.shape
+            or fb.shape != self.fb.shape
+        ):
+            raise StateError("save state has unexpected array sizes")
+        self.mem[:] = mem
+        self.ram[:] = ram
+        self.s[:] = s
+        self.fb[:] = fb
+
+
+def _mask(names: tuple[str, ...]) -> int:
+    mask = 0
+    for name in names:
+        try:
+            mask |= BUTTONS[name.lower()]
+        except KeyError:
+            raise ValueError(f"unknown button {name!r}") from None
+    return mask
+
+
+__all__ = ["PALETTE", "CartridgeError", "GameBoy", "StateError"]

@@ -1,0 +1,336 @@
+"""FastAPI application.
+
+Endpoint summary (see the README for curl examples)::
+
+    GET    /health
+    POST   /roms                         upload a ROM (raw body)
+    GET    /roms | /roms/{id}
+    DELETE /roms/{id}
+    POST   /roms/{id}/run                headless run, returns serial output + verdict
+    GET    /roms/{id}/screenshot         PNG of the screen after N frames
+    GET    /roms/{id}/states             list saved states
+    POST   /sessions                     start an emulation session
+    POST   /sessions/{sid}/step          advance frames, optionally pressing buttons
+    GET    /sessions/{sid}/screen.png
+    POST   /sessions/{sid}/states        save the session to storage
+    POST   /sessions/{sid}/load          restore a stored state into the session
+    DELETE /sessions/{sid}
+    GET    /states/{id}                  download a state blob
+    DELETE /states/{id}
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
+
+from .. import __version__
+from ..cartridge import CartridgeError
+from ..emulator import GameBoy, StateError
+from ..headless import run_headless
+from ..png import encode_png
+from ..state import BUTTONS
+from .sessions import Session, SessionLimitError, SessionManager
+from .storage import NotFoundError, RomRecord, StateRecord, Storage
+
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Settings:
+    data_dir: Path = Path("data")
+    max_sessions: int = 16
+    session_ttl: float = 900.0
+    max_frames: int = 18_000  # per request; 18000 frames = 5 minutes of emulated time
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        return cls(
+            data_dir=Path(os.environ.get("GBJIT_DATA_DIR", "data")),
+            max_sessions=int(os.environ.get("GBJIT_MAX_SESSIONS", "16")),
+            session_ttl=float(os.environ.get("GBJIT_SESSION_TTL", "900")),
+            max_frames=int(os.environ.get("GBJIT_MAX_FRAMES", "18000")),
+        )
+
+
+# ----------------------------------------------------------------------- schemas
+class RomInfo(BaseModel):
+    id: str
+    title: str
+    sha256: str
+    size: int
+    mbc: int
+    ram_size: int
+    created_at: float
+
+    @classmethod
+    def of(cls, r: RomRecord) -> RomInfo:
+        return cls(**asdict(r))
+
+
+class StateInfo(BaseModel):
+    id: str
+    rom_id: str
+    name: str
+    size: int
+    frame: int
+    created_at: float
+
+    @classmethod
+    def of(cls, r: StateRecord) -> StateInfo:
+        return cls(**asdict(r))
+
+
+class RunResult(BaseModel):
+    status: str
+    frames: int
+    serial: str
+    seconds: float
+    fps: float
+    realtime_factor: float
+    screen_sha256: str
+
+
+class CreateSession(BaseModel):
+    rom_id: str
+    state_id: str | None = None
+
+
+class SessionInfo(BaseModel):
+    id: str
+    rom_id: str
+    frame: int
+    screen_sha256: str
+
+
+class StepRequest(BaseModel):
+    frames: int = Field(default=1, ge=1)
+    press: list[str] = Field(default_factory=list)
+    release: list[str] = Field(default_factory=list)
+
+
+class SaveRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class LoadRequest(BaseModel):
+    state_id: str
+
+
+PNG: dict[int | str, dict[str, Any]] = {
+    200: {"content": {"image/png": {}}, "description": "PNG image"}
+}
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or Settings.from_env()
+    storage = Storage(cfg.data_dir)
+    sessions = SessionManager(cfg.max_sessions, cfg.session_ttl)
+    app = FastAPI(title="gbjit", version=__version__, summary="Game Boy emulator service")
+    app.state.storage = storage
+    app.state.sessions = sessions
+
+    def rom_or_404(rom_id: str) -> RomRecord:
+        try:
+            return storage.get_rom(rom_id)
+        except NotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    def session_or_404(sid: str) -> Session:
+        session = sessions.get(sid)
+        if session is None:
+            raise HTTPException(404, f"session {sid!r} not found or expired")
+        return session
+
+    def check_frames(frames: int) -> None:
+        if frames > cfg.max_frames:
+            raise HTTPException(422, f"frames may not exceed {cfg.max_frames}")
+
+    def check_buttons(names: list[str]) -> None:
+        bad = [n for n in names if n.lower() not in BUTTONS]
+        if bad:
+            raise HTTPException(422, f"unknown buttons {bad}; valid: {sorted(BUTTONS)}")
+
+    def load_gb(rom_id: str) -> GameBoy:
+        rom_or_404(rom_id)
+        return GameBoy(storage.read_rom(rom_id))
+
+    # ------------------------------------------------------------------- health
+    @app.get("/health")
+    def health() -> dict[str, object]:
+        return {"status": "ok", "version": __version__, "sessions": len(sessions)}
+
+    # --------------------------------------------------------------------- roms
+    @app.post("/roms", response_model=RomInfo, status_code=201)
+    async def upload_rom(request: Request, response: Response) -> RomInfo:
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "ROM too large")
+        body = await request.body()
+        if len(body) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "ROM too large")
+        try:
+            record, created = storage.add_rom(body)
+        except CartridgeError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not created:
+            response.status_code = 200
+        return RomInfo.of(record)
+
+    @app.get("/roms", response_model=list[RomInfo])
+    def list_roms() -> list[RomInfo]:
+        return [RomInfo.of(r) for r in storage.list_roms()]
+
+    @app.get("/roms/{rom_id}", response_model=RomInfo)
+    def get_rom(rom_id: str) -> RomInfo:
+        return RomInfo.of(rom_or_404(rom_id))
+
+    @app.delete("/roms/{rom_id}", status_code=204)
+    def delete_rom(rom_id: str) -> Response:
+        rom_or_404(rom_id)
+        storage.delete_rom(rom_id)
+        return Response(status_code=204)
+
+    @app.post("/roms/{rom_id}/run", response_model=RunResult)
+    def run_rom(
+        rom_id: str,
+        frames: Annotated[int | None, Query(ge=1)] = None,
+        until_verdict: bool = True,
+    ) -> RunResult:
+        """Headless run. Stops early when a test ROM prints Passed/Failed."""
+        rom_or_404(rom_id)
+        frames = min(600, cfg.max_frames) if frames is None else frames
+        check_frames(frames)
+        result = run_headless(
+            storage.read_rom(rom_id), max_frames=frames, stop_on_verdict=until_verdict
+        )
+        return RunResult(**result.to_dict())
+
+    @app.get("/roms/{rom_id}/screenshot", responses=PNG)
+    def screenshot(
+        rom_id: str,
+        frames: Annotated[int, Query(ge=1)] = 120,
+        scale: Annotated[int, Query(ge=1, le=8)] = 3,
+    ) -> Response:
+        check_frames(frames)
+        gb = load_gb(rom_id)
+        gb.run_frames(frames)
+        return Response(encode_png(gb.rgb(), scale), media_type="image/png")
+
+    @app.get("/roms/{rom_id}/states", response_model=list[StateInfo])
+    def list_states(rom_id: str) -> list[StateInfo]:
+        rom_or_404(rom_id)
+        return [StateInfo.of(s) for s in storage.list_states(rom_id)]
+
+    # ----------------------------------------------------------------- sessions
+    def info(session: Session) -> SessionInfo:
+        return SessionInfo(
+            id=session.id,
+            rom_id=session.rom_id,
+            frame=session.gb.frames,
+            screen_sha256=session.gb.screen_hash(),
+        )
+
+    @app.post("/sessions", response_model=SessionInfo, status_code=201)
+    def create_session(body: CreateSession) -> SessionInfo:
+        gb = load_gb(body.rom_id)
+        if body.state_id:
+            try:
+                state = storage.get_state(body.state_id)
+                if state.rom_id != body.rom_id:
+                    raise HTTPException(422, "state belongs to a different ROM")
+                gb.load_state(storage.read_state(body.state_id))
+            except NotFoundError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except StateError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        try:
+            session = sessions.create(body.rom_id, gb)
+        except SessionLimitError as exc:
+            raise HTTPException(429, str(exc)) from exc
+        return info(session)
+
+    @app.get("/sessions/{sid}", response_model=SessionInfo)
+    def get_session(sid: str) -> SessionInfo:
+        session = session_or_404(sid)
+        with session.lock:
+            return info(session)
+
+    @app.post("/sessions/{sid}/step", response_model=SessionInfo)
+    def step_session(sid: str, body: StepRequest) -> SessionInfo:
+        check_frames(body.frames)
+        check_buttons(body.press + body.release)
+        session = session_or_404(sid)
+        with session.lock:
+            session.gb.press(*body.press)
+            session.gb.release(*body.release)
+            session.gb.run_frames(body.frames)
+            return info(session)
+
+    @app.get("/sessions/{sid}/screen.png", responses=PNG)
+    def session_screen(sid: str, scale: Annotated[int, Query(ge=1, le=8)] = 3) -> Response:
+        session = session_or_404(sid)
+        with session.lock:
+            rgb = session.gb.rgb()
+        return Response(encode_png(rgb, scale), media_type="image/png")
+
+    @app.delete("/sessions/{sid}", status_code=204)
+    def delete_session(sid: str) -> Response:
+        if not sessions.delete(sid):
+            raise HTTPException(404, f"session {sid!r} not found or expired")
+        return Response(status_code=204)
+
+    @app.post("/sessions/{sid}/states", response_model=StateInfo, status_code=201)
+    def save_state(sid: str, body: SaveRequest) -> StateInfo:
+        session = session_or_404(sid)
+        with session.lock:
+            blob = session.gb.save_state()
+            frame = session.gb.frames
+        return StateInfo.of(storage.add_state(session.rom_id, body.name, blob, frame))
+
+    @app.post("/sessions/{sid}/load", response_model=SessionInfo)
+    def load_state(sid: str, body: LoadRequest) -> SessionInfo:
+        session = session_or_404(sid)
+        try:
+            state = storage.get_state(body.state_id)
+            if state.rom_id != session.rom_id:
+                raise HTTPException(422, "state belongs to a different ROM")
+            blob = storage.read_state(body.state_id)
+        except NotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        with session.lock:
+            try:
+                session.gb.load_state(blob)
+            except StateError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return info(session)
+
+    # ------------------------------------------------------------------- states
+    @app.get("/states/{state_id}")
+    def download_state(state_id: str) -> Response:
+        try:
+            storage.get_state(state_id)
+            blob = storage.read_state(state_id)
+        except NotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return Response(blob, media_type="application/octet-stream")
+
+    @app.delete("/states/{state_id}", status_code=204)
+    def delete_state(state_id: str) -> Response:
+        try:
+            storage.delete_state(state_id)
+        except NotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return Response(status_code=204)
+
+    return app
+
+
+def app_factory() -> FastAPI:
+    """Entry point for ``uvicorn gbjit.service.app:app_factory --factory``."""
+    return create_app()

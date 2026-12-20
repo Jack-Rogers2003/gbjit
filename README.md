@@ -1,0 +1,320 @@
+# gbjit
+
+**A Game Boy emulator whose hot loop compiles to native code, wrapped in an HTTP service, a headless test-ROM runner and a full CI pipeline.**
+
+Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled machine code, and everything around them (ROM library, save-state storage, REST API, CLI, tests, container image) is ordinary, typed, linted Python.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/dmg-acid2.png" alt="dmg-acid2 rendered by gbjit" width="320"></td>
+    <td align="center"><img src="docs/cpu_instrs.png" alt="Blargg cpu_instrs output" width="320"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>dmg-acid2</b>: pixel-identical to the reference image</sub></td>
+    <td align="center"><sub><b>cpu_instrs</b>: all 11 CPU test ROMs pass</sub></td>
+  </tr>
+</table>
+
+## Highlights
+
+- **Correct.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching) and `instr_timing`, and renders `dmg-acid2` with **zero differing pixels** against the published reference.
+- **Fast.** Roughly **26-37x faster than the same source run as plain Python**, and 12-16x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
+- A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
+- **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
+
+
+## Quick start
+
+Requires Python 3.10+.
+
+```bash
+git clone <this repo> && cd gbjit
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -e ".[dev,service,play]"
+```
+
+> **First run is slow once.** numba compiles the core on first use (roughly 20-30 s) and caches the machine code on disk. Later runs start in under a second.
+
+### Play a game
+
+You supply the ROM (none are included or distributed):
+
+```bash
+gbjit play path/to/your-game.gb            # --scale 3, --turbo to uncap the frame rate
+```
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| Arrow keys | D-pad | `Enter` | Start |
+| `X` | A | `Backspace` / `Right Shift` | Select |
+| `Z` | B | `Tab` | Toggle turbo |
+| `F5` / `F9` | Quick save / load state | `Esc` | Quit |
+
+Battery-backed cartridge RAM is saved next to the ROM as `.sav` and reloaded automatically.
+
+### Run the hardware test ROMs
+
+```bash
+./scripts/fetch_test_roms.sh                 # downloads community test ROMs into tests/roms/
+gbjit test $(ls tests/roms/*.gb | grep -v dmg-acid2) -v
+```
+
+```
+PASSED   01-special.gb                       137 frames       838 fps (14x realtime)
+PASSED   02-interrupts.gb                     37 frames      1140 fps (19x realtime)
+...
+PASSED   cpu_instrs.gb                      3197 frames       958 fps (16x realtime)
+PASSED   instr_timing.gb                      37 frames      1188 fps (20x realtime)
+```
+
+### Run the service
+
+```bash
+gbjit serve --data-dir data            # http://127.0.0.1:8000  (interactive docs at /docs)
+```
+
+### Run it in a container
+
+```bash
+docker compose up --build              # or: docker build -t gbjit . && docker run -p 8000:8000 -v gbjit-data:/data gbjit
+curl localhost:8000/health
+```
+
+The image compiles the emulator core at build time and bakes the machine code in. It runs as a non-root user, keeps all state under the `/data` volume, and has a health check.
+
+### Use it as a library
+
+```python
+from gbjit import GameBoy
+
+gb = GameBoy(open("game.gb", "rb").read())
+gb.press("start")
+gb.run_frames(60)  # one call into compiled code for all 60 frames
+gb.release("start")
+rgb = gb.rgb()  # (144, 160, 3) uint8 numpy array
+blob = gb.save_state()  # compressed snapshot; gb.load_state(blob) restores it
+```
+
+## The service
+
+Everything is plain HTTP and JSON (screenshots are PNG). Interactive OpenAPI docs are served at `/docs`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/roms` | Upload a ROM (raw body). Validated, content-addressed, idempotent |
+| `GET` / `DELETE` | `/roms`, `/roms/{id}` | List, inspect, delete (deleting a ROM also deletes its states) |
+| `POST` | `/roms/{id}/run?frames=N` | **Headless run**: returns the serial output, a pass/fail verdict, fps and a screen hash |
+| `GET` | `/roms/{id}/screenshot` | PNG of the screen after N frames |
+| `POST` | `/sessions` | Start an emulation session (optionally from a stored state) |
+| `POST` | `/sessions/{sid}/step` | Press/release buttons and advance N frames |
+| `GET` | `/sessions/{sid}/screen.png` | Current screen |
+| `POST` | `/sessions/{sid}/states` | **Save the session** to storage |
+| `POST` | `/sessions/{sid}/load` | Restore a stored state into the session |
+| `GET` / `DELETE` | `/states/{id}`, `/roms/{id}/states` | Download, list, delete saved states |
+
+A complete tour:
+
+```bash
+# Upload, then run headlessly
+ROM=$(curl -s -X POST --data-binary @game.gb -H 'Content-Type: application/octet-stream' localhost:8000/roms | jq -r .id)
+curl -s -X POST "localhost:8000/roms/$ROM/run?frames=600" | jq
+
+# Interactive session: press Start, run 30 frames, snapshot, look at the screen
+SID=$(curl -s -X POST localhost:8000/sessions -H 'Content-Type: application/json' -d "{\"rom_id\":\"$ROM\"}" | jq -r .id)
+curl -s -X POST localhost:8000/sessions/$SID/step -H 'Content-Type: application/json' -d '{"frames":30,"press":["start"]}'
+curl -s -X POST localhost:8000/sessions/$SID/states -H 'Content-Type: application/json' -d '{"name":"title screen"}'
+curl -s -o screen.png "localhost:8000/sessions/$SID/screen.png?scale=4"
+```
+
+Configuration is via environment variables: `GBJIT_DATA_DIR`, `GBJIT_MAX_SESSIONS` (16), `GBJIT_SESSION_TTL` seconds (900) and `GBJIT_MAX_FRAMES` per request (18000).
+
+### Service design decisions
+
+- **Content-addressed ROMs.** A ROM's id is the prefix of its SHA-256, so uploading the same file twice is idempotent (`200` instead of `201`) and states can be tied to the exact image they came from.
+- **SQLite for metadata, files for blobs.** No external database to operate. Blob writes are atomic (temp file + `os.replace`), foreign keys cascade deletes, and every call uses a short-lived connection so the storage class is safe across request threads.
+- **Save states are validated on load.** Each snapshot embeds the ROM hash, a format version and array shapes; loading a state into the wrong ROM, or a corrupt blob, is a `422`, never a crash.
+- **Parallel sessions that actually run in parallel.** Request handlers are synchronous and run on a thread pool. The compiled core releases the GIL (`nogil=True`), so concurrent sessions can use multiple cores. Each session has its own lock; different sessions never contend.
+- **Bounded resources.** Upload size cap, per-request frame cap, a session limit (`429`) and idle-session expiry keep a public instance from being trivially exhausted.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Frontends
+        CLI["CLI: play / test / bench / serve"]
+        API["FastAPI service"]
+        PG["pygame window"]
+    end
+    subgraph Python["Python wrapper (GameBoy)"]
+        W["input, save states, RGB LUT, serial log"]
+    end
+    subgraph Core["Compiled core (numba)"]
+        direction TB
+        L["run_frame loop"] --> CPU["CPU decode + execute"]
+        L --> T["timer"]
+        L --> P["PPU scanline renderer"]
+        CPU <--> BUS["bus: MBC banking + I/O"]
+        P <--> BUS
+    end
+    subgraph State["Flat numpy arrays"]
+        M["mem (uint8)"]
+        S["state vector (int64)"]
+        R["rom / cart RAM / framebuffer"]
+    end
+    CLI --> W
+    API --> W
+    PG --> W
+    W -- "one call per frame or batch" --> L
+    Core <--> State
+    API --> ST[("SQLite + blob files")]
+```
+
+| Module | Responsibility |
+|---|---|
+| `cpu.py` | LR35902 instruction decode and execute, interrupts, HALT (incl. the HALT bug), EI delay |
+| `mmu.py` | Address decoding, MBC1/MBC3/MBC5 banking, I/O registers, OAM DMA, serial capture |
+| `ppu.py` | Mode timing, STAT/VBlank interrupts, background, window and sprite rendering |
+| `timer.py` | DIV/TIMA with falling-edge semantics |
+| `core.py` | The frame loops. The only functions Python calls in the hot path |
+| `_views.py` | Zero-overhead array views (see below) |
+| `emulator.py` | `GameBoy`: Python-facing wrapper, save states, input, palette |
+| `headless.py`, `cli.py`, `display.py` | Test runner, command line, pygame front-end |
+| `service/` | REST API, SQLite/blob storage, session manager |
+
+## Performance
+
+### Results
+
+Measured with `python benchmarks/bench.py` on a **single shared cloud vCPU** (a deliberately modest machine; expect a modern desktop to be several times faster). The baseline is the *identical source code* run with `NUMBA_DISABLE_JIT=1`, so the difference is purely compilation.
+
+| Workload | Pure Python | Compiled | Speed-up | Compiled vs. real hardware |
+|---|---:|---:|---:|---:|
+| Synthetic ALU/memory loop, LCD on | 28 fps | 737 fps | **26x** | 12x real-time |
+| Blargg `cpu_instrs` (real ROM) | 24 fps | 895 fps | **37x** | 15x real-time |
+
+A Game Boy runs at 59.7 fps, so anything above 1x is full speed. Run-to-run variance on a shared machine is around 30%. Cold start (compile) is 20-30 s; with the on-disk cache it is under a second.
+
+Reproduce: `python benchmarks/bench.py [--rom game.gb] [--threads 4]`.
+
+### Design decisions
+
+**1. All state lives in flat typed arrays.**
+Registers, counters, MBC state and every other scalar sit in one `int64` vector indexed by named constants; the address space is one `uint8` array. There are no objects, dictionaries or strings in the compiled code, and the constants are baked into the machine code as literals. As a bonus, a save state is just a compressed dump of a few arrays.
+
+**2. The Python interpreter is out of the hot loop entirely.**
+`run_frame`/`run_frames` loop over instructions, timer and PPU inside compiled code. Python is entered once per frame when playing, or once per *batch* of frames for headless runs and the service. The per-instruction cost is a handful of loads and branches.
+
+**3. Raw-pointer array views to eliminate reference counting (the biggest single win).**
+Profiling showed that passing numpy arrays between compiled functions costs an atomic reference-count increment and decrement per array per call. A trivial helper taking two arrays measured **26.7 ns per call**, far more than the work inside it, and the emulator makes several such calls per instruction. The fix is `numba.carray`: the public entry points receive raw addresses, build array views once, and hand those down. Views built from a pointer have no owning memory block, so the refcount traffic compiles away: the same call measured **0.6 ns**. See [`_views.py`](src/gbjit/_views.py). The `GameBoy` object keeps the real arrays alive for the duration of each call, and under `NUMBA_DISABLE_JIT=1` the helpers degrade to identity functions.
+
+**4. Opcodes are decoded from bit fields, not a 256-entry table.**
+The instruction set is regular (`x = op>>6`, `y = (op>>3)&7`, `z = op&7`), so a few small branches cover everything. The compiled function stays small (instruction-cache friendly), compiles in seconds instead of minutes, and avoids an indirect jump per instruction.
+
+**5. Bank switching is resolved at write time, not read time.**
+Whenever a banking register changes, `mbc_update` recomputes plain byte offsets into the ROM and RAM arrays. A ROM read is then one add and one load.
+
+**6. Timer and PPU do almost no per-instruction work.**
+The timer is advanced lazily: after each instruction it computes how many times the selected counter bit fell using two shifts, rather than ticking every cycle. The PPU keeps a single "cycles until something happens" threshold, so the common case after an instruction is one add and one compare; the mode-transition logic only runs at line boundaries.
+
+**7. Scanline rendering with tile-row decoding and no allocation.**
+Each line is drawn in one shot when the draw phase ends, decoding a tile row's two bitplanes once per eight pixels. Scratch buffers (sprite selection, priority masks) live inside the main memory array, so the render path allocates nothing. Framebuffer-to-RGB conversion happens outside the core with a four-entry lookup table.
+
+**8. Selective inlining, measured.**
+Small helpers on the hot path (bus read, operand access, push/pop, ALU) are inlined at the numba IR level. That trades compile time (about 8 s to about 20 s cold) for a further speed-up, and it pays off because the compile cost is cached.
+
+**9. Compilation is a one-time cost, and a deployable one.**
+Compiled code is cached on disk (`cache=True`). The Docker image runs a warm-up at build time and sets `NUMBA_CPU_NAME=generic` so the cached machine code is valid on any x86-64 host (about 4% slower than host-tuned code, versus a full recompile whenever the image lands on a different CPU model).
+
+**10. Parallel by construction.**
+`nogil=True` on every compiled function means emulator sessions on different threads can run concurrently. (`benchmarks/bench.py --threads N` measures the scaling on a multi-core machine.)
+
+**11. The same code is also an interpreter.**
+With `NUMBA_DISABLE_JIT=1` the core runs as plain Python, which gives an honest baseline for benchmarks and a core you can step through in a debugger (there is a VS Code launch configuration for it). A test asserts that the compiled and interpreted runs produce identical output, which also guards against numba integer-typing surprises.
+
+### Optimisation log
+
+Each step measured on the same ROM (`09-op r,r`) on the same machine; the machine is noisy, so read the ratios rather than the absolute numbers.
+
+| Step | Frames/s | x real-time |
+|---|---:|---:|
+| First working version (arrays passed between compiled functions) | 353 | 5.9x |
+| Refresh STAT only when a mode or line changes | 382 | 6.4x |
+| Inline the bus-read helper | 440 | 7.4x |
+| Pointer-backed array views (no refcount traffic) | 1,096 | 18.3x |
+| Inline CPU helpers + PPU "next event" fast path | 1,532 | 25.6x |
+
+## Accuracy and known limitations
+
+Targets the original DMG Game Boy. Honest scope:
+
+- **Timing is instruction-granular, not M-cycle-granular.** Each instruction's total cycle count is exact (verified by `instr_timing`), but memory accesses within an instruction are not individually timed, so tests like `mem_timing` are expected to fail.
+- **No audio (APU).** Registers are stored but no sound is generated.
+- **PPU mode 3 has a fixed 172-cycle length**, and VRAM/OAM access is never blocked; a few demos that depend on mid-line effects will differ.
+- **OAM DMA is instantaneous.**
+- **MBC1, MBC3 and MBC5 are supported** (MBC3's real-time clock registers are not). MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
+- **No Game Boy Color mode.**
+
+## Testing
+
+```bash
+pytest                   # ~135 tests, about 10 s once compiled
+pytest -m blargg         # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
+```
+
+| Layer | What it covers |
+|---|---|
+| CPU | Randomised ALU checks against a reference model for all eight operations; flags, DAA, 16-bit arithmetic, per-instruction cycle counts, EI delay, interrupt priority, HALT and the HALT bug |
+| Timer / PPU | DIV/TIMA frequencies and overflow interrupts; tile, scroll, window, sprite priority/flip/8x16, the 10-sprites-per-line limit, STAT/LYC interrupts, LCD on/off |
+| Cartridge | Header parsing, validation, MBC1/3/5 banking, RAM enable and banking, echo RAM |
+| Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
+| Service | Storage lifecycle and cascades, every API route, error codes, limits |
+| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `dmg-acid2` screen hash |
+| Equivalence | Compiled core vs. pure-Python interpretation of the same source |
+
+Test ROMs are downloaded by a script and never committed.
+
+## Continuous integration
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four jobs:
+
+1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`.
+2. **Unit tests** on Python 3.10, 3.11 and 3.12, with the compiled kernels cached between runs.
+3. **Hardware test ROMs**: downloads the community ROMs and runs them through `gbjit test` (the headless runner) and as pytest cases.
+4. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.
+
+## Project layout
+
+```
+src/gbjit/
+  cpu.py  mmu.py  ppu.py  timer.py  core.py     compiled emulation core
+  _views.py  _jit.py  state.py                  array views, jit flags, state layout
+  emulator.py  cartridge.py  romtools.py        Python-facing API, header parsing, test-ROM builders
+  headless.py  bench.py  png.py                 test runner, benchmark, PNG encoder
+  cli.py  display.py                            command line and pygame front-end
+  service/  app.py  storage.py  sessions.py     HTTP service
+tests/  benchmarks/  scripts/  docs/
+Dockerfile  docker-compose.yml  Makefile  pyproject.toml
+```
+
+## Development
+
+```bash
+make install     # editable install with all extras
+make check       # ruff + ty + pytest
+make fmt         # apply ruff fixes and formatting
+make test-roms   # fetch and run the hardware test ROMs
+make bench       # pure Python vs compiled
+make clean       # drop caches (see note)
+```
+
+VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty). Format-on-save, pytest discovery and debug configurations for `play` and `serve` are preconfigured, including one that runs the core as plain Python so you can set breakpoints inside the CPU.
+
+> **Cache note.** numba tracks changes per source file, not across the files a function calls into. If you edit a module that other compiled modules use (for example `ppu.py`) and see stale behaviour, run `make clean` once.
+
+## Roadmap
+
+Audio (APU) and MBC3 RTC, M-cycle-accurate memory timing, a pixel-FIFO PPU, Game Boy Color support, WebSocket streaming of frames from sessions.
+
+## Legal
+
+No commercial ROMs are included or distributed; use ROMs you own. The community test ROMs fetched by the script belong to their respective authors. gbjit is released under the MIT License.

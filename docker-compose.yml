@@ -1,0 +1,15 @@
+services:
+  gbjit:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      GBJIT_MAX_SESSIONS: "16"
+      GBJIT_SESSION_TTL: "900"
+      GBJIT_MAX_FRAMES: "18000"
+    volumes:
+      - gbjit-data:/data
+    restart: unless-stopped
+
+volumes:
+  gbjit-data:
