@@ -13,12 +13,17 @@ from numpy.typing import NDArray
 
 from . import core
 from ._views import handle
+from .apu import apu_sync
 from .cartridge import Cartridge, CartridgeError
 from .cpu import cpu_step
 from .mmu import mbc_update, rb, wb
 from .ppu import mode_length, update_stat
 from .rtc import rtc_add_seconds, rtc_sync
 from .state import (
+    APU_POWER,
+    APU_WRITE,
+    AUDIO_BASE,
+    AUDIO_CAP,
     BUTTONS,
     CYCLES,
     DIV_COUNTER,
@@ -70,7 +75,7 @@ PALETTE: Final = np.array(
     dtype=np.uint8,
 )
 
-_STATE_VERSION = 2
+_STATE_VERSION = 3
 _RTC_FOOTER_SIZE = 48  # de-facto standard (VBA/BGB) layout: 10 x u32 + u64 unix time
 
 # Register values after the DMG boot ROM has finished.
@@ -142,6 +147,8 @@ class GameBoy:
         s[RTC_LATCH_PREV] = 0xFF  # a lone 0x01 write must not latch
         s[RAM_ENABLE] = 1 if cart.mbc == 0 else 0
         mbc_update(s)
+        s[APU_POWER] = 1
+        self._audio_read = 0
         s[DIV_COUNTER] = 0xABCC
         s[PPU_MODE] = 1
         self.mem[0xFF44] = 153
@@ -218,6 +225,24 @@ class GameBoy:
 
     def screen_hash(self) -> str:
         return hashlib.sha256(self.fb.tobytes()).hexdigest()
+
+    # ------------------------------------------------------------------ audio
+    def drain_audio(self) -> NDArray[np.int16]:
+        """Return the stereo samples produced since the last call as an
+        ``(n, 2)`` int16 array at 44.1 kHz. If the caller falls more than about
+        90 ms behind, the oldest samples are dropped."""
+        apu_sync(self.mem, self.s)
+        written = int(self.s[APU_WRITE])
+        available = written - self._audio_read
+        if available > AUDIO_CAP:
+            self._audio_read = written - AUDIO_CAP
+            available = AUDIO_CAP
+        if available <= 0:
+            return np.zeros((0, 2), dtype=np.int16)
+        ring = self.mem[AUDIO_BASE : AUDIO_BASE + AUDIO_CAP * 4].view("<i2").reshape(AUDIO_CAP, 2)
+        index = (np.arange(available) + self._audio_read) % AUDIO_CAP
+        self._audio_read = written
+        return ring[index]
 
     # ------------------------------------------------------------------ input
     def set_buttons(self, pressed: int) -> None:
@@ -315,6 +340,7 @@ class GameBoy:
         self.ram[:] = ram
         self.s[:] = s
         self.fb[:] = fb
+        self._audio_read = int(self.s[APU_WRITE])
 
 
 def _mask(names: tuple[str, ...]) -> int:

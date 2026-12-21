@@ -38,7 +38,10 @@ def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
     if gb.cartridge.has_battery and save_path.exists():
         gb.load_ram(save_path.read_bytes())
 
+    pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512, allowedchanges=0)
     pygame.init()
+    audio = pygame.mixer.get_init() is not None
+    channel = pygame.mixer.Channel(0) if audio else None
     size = (160 * scale, 144 * scale)
     window = pygame.display.set_mode(size)
     pygame.display.set_caption(f"gbjit - {gb.cartridge.title}")
@@ -67,11 +70,22 @@ def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
                         gb.load_state(state_path.read_bytes())
 
             gb.run_frame()
+            samples = gb.drain_audio()
+            if channel is not None and not turbo and len(samples):
+                # Audio-clocked pacing: wait until the previously queued chunk has
+                # started playing, then queue this frame's samples.
+                while channel.get_queue() is not None:
+                    pygame.time.wait(1)
+                sound = pygame.mixer.Sound(buffer=samples.tobytes())
+                if channel.get_busy():
+                    channel.queue(sound)
+                else:
+                    channel.play(sound)
             frame = np.ascontiguousarray(gb.rgb().swapaxes(0, 1))
             pygame.surfarray.blit_array(surface, frame)
             pygame.transform.scale(surface, size, window)
             pygame.display.flip()
-            if not turbo:
+            if not turbo and channel is None:
                 clock.tick(FRAME_RATE)
 
             shown += 1

@@ -13,7 +13,7 @@ instruction took and the caller advances the timer and PPU by that amount.
 
 from __future__ import annotations
 
-from ._jit import jit, jit_inline
+from ._jit import i64, jit, jit_inline
 from .mmu import rb, wb
 from .state import (
     HALT_BUG,
@@ -258,7 +258,7 @@ def cpu_step(m, rom, ram, s):
         if s[IME_PENDING] == 0:
             s[IME] = 1
 
-    pending = int(m[0xFF0F]) & int(m[0xFFFF]) & 0x1F
+    pending = i64(m[0xFF0F]) & i64(m[0xFFFF]) & 0x1F
     if pending:
         s[HALTED] = 0
         if s[IME]:
@@ -266,7 +266,7 @@ def cpu_step(m, rom, ram, s):
             bit = 0
             while not (pending & (1 << bit)):
                 bit += 1
-            m[0xFF0F] = int(m[0xFF0F]) & ~(1 << bit)
+            m[0xFF0F] = i64(m[0xFF0F]) & ~(1 << bit)
             _push(m, rom, ram, s, int(s[PC]))
             s[PC] = 0x40 + bit * 8
             return 20
@@ -286,7 +286,7 @@ def cpu_step(m, rom, ram, s):
 
     if x == 1:
         if op == 0x76:  # HALT
-            if (not s[IME]) and (int(m[0xFF0F]) & int(m[0xFFFF]) & 0x1F):
+            if (not s[IME]) and (i64(m[0xFF0F]) & i64(m[0xFFFF]) & 0x1F):
                 s[HALT_BUG] = 1
             else:
                 s[HALTED] = 1

@@ -8,6 +8,7 @@ Endpoint summary (see the README for curl examples)::
     DELETE /roms/{id}
     POST   /roms/{id}/run                headless run, returns serial output + verdict
     GET    /roms/{id}/screenshot         PNG of the screen after N frames
+    GET    /roms/{id}/audio.wav          WAV of the first N frames of audio
     GET    /roms/{id}/states             list saved states
     POST   /sessions                     start an emulation session
     POST   /sessions/{sid}/step          advance frames, optionally pressing buttons
@@ -30,6 +31,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from .. import __version__
+from ..audio import encode_wav, record
 from ..cartridge import CartridgeError
 from ..emulator import GameBoy, StateError
 from ..headless import run_headless
@@ -217,10 +219,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         frames: Annotated[int, Query(ge=1)] = 120,
         scale: Annotated[int, Query(ge=1, le=8)] = 3,
     ) -> Response:
+        rom_or_404(rom_id)
         check_frames(frames)
         gb = load_gb(rom_id)
         gb.run_frames(frames)
         return Response(encode_png(gb.rgb(), scale), media_type="image/png")
+
+    @app.get("/roms/{rom_id}/audio.wav", responses={200: {"content": {"audio/wav": {}}}})
+    def rom_audio(rom_id: str, frames: Annotated[int, Query(ge=1)] = 300) -> Response:
+        """Stereo 44.1 kHz WAV of the first ``frames`` frames (60 frames is one second)."""
+        rom_or_404(rom_id)
+        check_frames(frames)
+        gb = load_gb(rom_id)
+        return Response(encode_wav(record(gb, frames)), media_type="audio/wav")
 
     @app.get("/roms/{rom_id}/states", response_model=list[StateInfo])
     def list_states(rom_id: str) -> list[StateInfo]:
