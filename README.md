@@ -19,9 +19,8 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 
 - **Correct.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching) and `instr_timing`, and renders `dmg-acid2` with **zero differing pixels** against the published reference.
 - **Fast.** Roughly **26-37x faster than the same source run as plain Python**, and 12-16x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
-- **A real backend, not just a toy loop.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
+- A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
-- **CI that proves things.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.10-3.12 test matrix, hardware test ROMs, and a container build with a live smoke test.
 - **Containerised with the JIT pre-warmed**, so the first request does not wait for compilation.
 - **~150 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
