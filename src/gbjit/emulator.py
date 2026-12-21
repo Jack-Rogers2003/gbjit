@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import struct
+import time
 from typing import Final
 
 import numpy as np
@@ -15,6 +17,7 @@ from .cartridge import Cartridge, CartridgeError
 from .cpu import cpu_step
 from .mmu import mbc_update, rb, wb
 from .ppu import mode_length, update_stat
+from .rtc import rtc_add_seconds, rtc_sync
 from .state import (
     BUTTONS,
     CYCLES,
@@ -39,6 +42,20 @@ from .state import (
     RAM_ENABLE,
     RAM_SIZE,
     ROM_BANKS,
+    RTC_ACC,
+    RTC_D,
+    RTC_FLAGS,
+    RTC_H,
+    RTC_LAST,
+    RTC_LATCH_PREV,
+    RTC_LD,
+    RTC_LDH,
+    RTC_LH,
+    RTC_LM,
+    RTC_LS,
+    RTC_M,
+    RTC_PRESENT,
+    RTC_S,
     SCREEN_H,
     SCREEN_W,
     SERIAL_BASE,
@@ -53,7 +70,8 @@ PALETTE: Final = np.array(
     dtype=np.uint8,
 )
 
-_STATE_VERSION = 1
+_STATE_VERSION = 2
+_RTC_FOOTER_SIZE = 48  # de-facto standard (VBA/BGB) layout: 10 x u32 + u64 unix time
 
 # Register values after the DMG boot ROM has finished.
 _POST_BOOT_IO: Final = {
@@ -120,6 +138,8 @@ class GameBoy:
         s[ROM_BANKS] = cart.rom_banks
         s[RAM_SIZE] = cart.ram_size
         s[MBC_B1] = 1
+        s[RTC_PRESENT] = 1 if cart.has_rtc else 0
+        s[RTC_LATCH_PREV] = 0xFF  # a lone 0x01 write must not latch
         s[RAM_ENABLE] = 1 if cart.mbc == 0 else 0
         mbc_update(s)
         s[DIV_COUNTER] = 0xABCC
@@ -214,14 +234,48 @@ class GameBoy:
         self.set_buttons(int(self.s[JOY]) & ~_mask(names))
 
     # ----------------------------------------------------------------- saving
-    def save_ram(self) -> bytes:
-        """Battery-backed cartridge RAM (what a ``.sav`` file contains)."""
-        return self.ram.tobytes()
+    def save_ram(self, now: float | None = None) -> bytes:
+        """Battery-backed cartridge RAM (what a ``.sav`` file contains).
 
-    def load_ram(self, data: bytes) -> None:
-        if len(data) != len(self.ram):
-            raise StateError(f"save RAM is {len(data)} bytes, expected {len(self.ram)}")
-        self.ram[:] = np.frombuffer(data, dtype=np.uint8)
+        Cartridges with a real-time clock get the usual 48-byte footer: the
+        current and latched clock registers plus a wall-clock timestamp, so the
+        clock can catch up for the time the game was switched off.
+        """
+        data = self.ram.tobytes()
+        if not self.cartridge.has_rtc:
+            return data
+        rtc_sync(self.s)
+        s = self.s
+        day = int(s[RTC_D])
+        current = (
+            int(s[RTC_S]),
+            int(s[RTC_M]),
+            int(s[RTC_H]),
+            day & 0xFF,
+            ((day >> 8) & 1) | (int(s[RTC_FLAGS]) & 0xC0),
+        )
+        latched = tuple(int(s[i]) for i in (RTC_LS, RTC_LM, RTC_LH, RTC_LD, RTC_LDH))
+        stamp = int(time.time() if now is None else now)
+        return data + struct.pack("<10IQ", *current, *latched, stamp)
+
+    def load_ram(self, data: bytes, now: float | None = None) -> None:
+        size = len(self.ram)
+        has_footer = self.cartridge.has_rtc and len(data) == size + _RTC_FOOTER_SIZE
+        if len(data) != size and not has_footer:
+            raise StateError(f"save RAM is {len(data)} bytes, expected {size}")
+        self.ram[:] = np.frombuffer(data[:size], dtype=np.uint8)
+        if has_footer:
+            *regs, stamp = struct.unpack("<10IQ", data[size:])
+            s = self.s
+            s[RTC_S], s[RTC_M], s[RTC_H] = regs[0] & 0x3F, regs[1] & 0x3F, regs[2] & 0x1F
+            s[RTC_D] = regs[3] | ((regs[4] & 1) << 8)
+            s[RTC_FLAGS] = regs[4] & 0xC0
+            s[RTC_LS], s[RTC_LM], s[RTC_LH], s[RTC_LD], s[RTC_LDH] = regs[5:10]
+            s[RTC_LAST] = s[CYCLES]
+            s[RTC_ACC] = 0
+            elapsed = int(time.time() if now is None else now) - stamp
+            if elapsed > 0 and not int(s[RTC_FLAGS]) & 0x40:
+                rtc_add_seconds(s, elapsed)
 
     def save_state(self) -> bytes:
         """Serialize the complete machine. The state is just three flat arrays,

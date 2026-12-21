@@ -29,6 +29,8 @@ _CART_TYPES: dict[int, tuple[int, bool]] = {
     0x1E: (5, True),
 }
 
+_RTC_TYPES = {0x0F, 0x10}  # MBC3 variants that include the real-time clock
+
 _RAM_SIZES = {0: 0, 1: 0x800, 2: 0x2000, 3: 0x8000, 4: 0x20000, 5: 0x10000}
 
 
@@ -42,6 +44,7 @@ class Cartridge:
     cart_type: int
     mbc: int
     has_battery: bool
+    has_rtc: bool
     rom_size: int
     rom_banks: int
     ram_size: int
@@ -70,6 +73,7 @@ class Cartridge:
             cart_type=cart_type,
             mbc=mbc,
             has_battery=battery,
+            has_rtc=cart_type in _RTC_TYPES,
             rom_size=len(data),
             rom_banks=banks,
             ram_size=_RAM_SIZES.get(data[0x149], 0),
