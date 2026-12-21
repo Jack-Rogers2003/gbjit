@@ -12,7 +12,7 @@ RGB happens outside the core with a four-entry LUT.
 
 from __future__ import annotations
 
-from ._jit import jit, jit_inline
+from ._jit import i64, jit, jit_inline
 from .state import (
     CLAIM,
     FRAME_READY,
@@ -33,10 +33,10 @@ NEVER = 1 << 40  # sentinel: LCD off, the PPU never needs attention
 def update_stat(m, s):
     """Refresh STAT mode/coincidence bits and raise the STAT interrupt on a
     rising edge of the combined interrupt line ("STAT blocking")."""
-    ly = int(m[0xFF44])
-    stat = int(m[0xFF41])
+    ly = i64(m[0xFF44])
+    stat = i64(m[0xFF41])
     mode = int(s[PPU_MODE])
-    coincidence = ly == int(m[0xFF45])
+    coincidence = ly == i64(m[0xFF45])
     stat = (stat & 0x78) | 0x80 | mode
     if coincidence:
         stat |= 0x04
@@ -45,7 +45,7 @@ def update_stat(m, s):
     mode_source = (0x08, 0x10, 0x20, 0)[mode] if mode < 3 else 0
     line = (stat & mode_source) != 0 or (coincidence and (stat & 0x40) != 0)
     if line and not s[STAT_LINE]:
-        m[0xFF0F] = int(m[0xFF0F]) | 0x02
+        m[0xFF0F] = i64(m[0xFF0F]) | 0x02
     s[STAT_LINE] = 1 if line else 0
 
 
@@ -56,7 +56,7 @@ def lcd_off(m, s):
     s[PPU_MODE] = 0
     s[STAT_LINE] = 0
     s[WIN_LINE] = 0
-    m[0xFF41] = int(m[0xFF41]) & 0x78 | 0x80
+    m[0xFF41] = i64(m[0xFF41]) & 0x78 | 0x80
     s[PPU_NEXT] = NEVER
 
 
@@ -78,10 +78,10 @@ def _draw_tile_row(m, s, fb, base, row_addr, fine_y, start_px, x0, unsigned, bgp
     x = x0
     px = start_px
     while x < 160:
-        tile = int(m[row_addr + ((px & 0xFF) >> 3)])
+        tile = i64(m[row_addr + ((px & 0xFF) >> 3)])
         taddr = 0x8000 + tile * 16 if unsigned else 0x9000 + ((tile ^ 0x80) - 0x80) * 16
-        lo = int(m[taddr + fine_y * 2])
-        hi = int(m[taddr + fine_y * 2 + 1])
+        lo = i64(m[taddr + fine_y * 2])
+        hi = i64(m[taddr + fine_y * 2 + 1])
         bit = px & 7
         while bit < 8 and x < 160:
             sh = 7 - bit
@@ -95,21 +95,21 @@ def _draw_tile_row(m, s, fb, base, row_addr, fine_y, start_px, x0, unsigned, bgp
 
 @jit
 def _sprite_key(m, idx):
-    return int(m[0xFE00 + idx * 4 + 1]) * 64 + idx
+    return i64(m[0xFE00 + idx * 4 + 1]) * 64 + idx
 
 
 @jit
 def render_line(m, s, fb):
-    ly = int(m[0xFF44])
-    lcdc = int(m[0xFF40])
+    ly = i64(m[0xFF44])
+    lcdc = i64(m[0xFF40])
     base = ly * 160
-    bgp = int(m[0xFF47])
+    bgp = i64(m[0xFF47])
     unsigned = (lcdc & 0x10) != 0
 
     # ---- background -------------------------------------------------------
     if lcdc & 0x01:
-        scx = int(m[0xFF43])
-        y = (ly + int(m[0xFF42])) & 0xFF
+        scx = i64(m[0xFF43])
+        y = (ly + i64(m[0xFF42])) & 0xFF
         map_base = 0x9C00 if (lcdc & 0x08) else 0x9800
         row_addr = map_base + (y >> 3) * 32
         _draw_tile_row(m, s, fb, base, row_addr, y & 7, scx, 0, unsigned, bgp)
@@ -119,8 +119,8 @@ def render_line(m, s, fb):
             fb[base + x] = 0
 
     # ---- window -----------------------------------------------------------
-    if (lcdc & 0x21) == 0x21 and ly >= int(m[0xFF4A]):
-        wx = int(m[0xFF4B]) - 7
+    if (lcdc & 0x21) == 0x21 and ly >= i64(m[0xFF4A]):
+        wx = i64(m[0xFF4B]) - 7
         if wx < 160:
             map_base = 0x9C00 if (lcdc & 0x40) else 0x9800
             wl = int(s[WIN_LINE])
@@ -134,7 +134,7 @@ def render_line(m, s, fb):
         height = 16 if (lcdc & 0x04) else 8
         n = 0
         for oi in range(40):
-            top = int(m[0xFE00 + oi * 4]) - 16
+            top = i64(m[0xFE00 + oi * 4]) - 16
             if top <= ly < top + height:
                 m[SPR_LIST + n] = oi
                 n += 1
@@ -142,10 +142,10 @@ def render_line(m, s, fb):
                     break
         # insertion sort: lower X first, ties by OAM index (DMG priority)
         for i in range(1, n):
-            v = int(m[SPR_LIST + i])
+            v = i64(m[SPR_LIST + i])
             kv = _sprite_key(m, v)
             j = i - 1
-            while j >= 0 and _sprite_key(m, int(m[SPR_LIST + j])) > kv:
+            while j >= 0 and _sprite_key(m, i64(m[SPR_LIST + j])) > kv:
                 m[SPR_LIST + j + 1] = m[SPR_LIST + j]
                 j -= 1
             m[SPR_LIST + j + 1] = v
@@ -153,20 +153,20 @@ def render_line(m, s, fb):
             for x in range(160):
                 m[CLAIM + x] = 0
             for k in range(n):
-                oam = 0xFE00 + int(m[SPR_LIST + k]) * 4
-                sy = int(m[oam]) - 16
-                sx = int(m[oam + 1]) - 8
-                tile = int(m[oam + 2])
-                attr = int(m[oam + 3])
+                oam = 0xFE00 + i64(m[SPR_LIST + k]) * 4
+                sy = i64(m[oam]) - 16
+                sx = i64(m[oam + 1]) - 8
+                tile = i64(m[oam + 2])
+                attr = i64(m[oam + 3])
                 row = ly - sy
                 if attr & 0x40:
                     row = height - 1 - row
                 if height == 16:
                     tile &= 0xFE
                 taddr = 0x8000 + tile * 16 + row * 2
-                lo = int(m[taddr])
-                hi = int(m[taddr + 1])
-                pal = int(m[0xFF49]) if (attr & 0x10) else int(m[0xFF48])
+                lo = i64(m[taddr])
+                hi = i64(m[taddr + 1])
+                pal = i64(m[0xFF49]) if (attr & 0x10) else i64(m[0xFF48])
                 for i in range(8):
                     px = sx + i
                     if px < 0 or px >= 160:
@@ -212,17 +212,17 @@ def ppu_advance(m, s, fb):
             s[PPU_MODE] = 0
             render_line(m, s, fb)
         elif mode == 0:
-            ly = int(m[0xFF44]) + 1
+            ly = i64(m[0xFF44]) + 1
             m[0xFF44] = ly
             if ly == 144:
                 s[PPU_MODE] = 1
-                m[0xFF0F] = int(m[0xFF0F]) | 0x01  # VBlank interrupt
+                m[0xFF0F] = i64(m[0xFF0F]) | 0x01  # VBlank interrupt
                 s[FRAME_READY] = 1
                 s[FRAMES] += 1
             else:
                 s[PPU_MODE] = 2
         else:
-            ly = int(m[0xFF44]) + 1
+            ly = i64(m[0xFF44]) + 1
             if ly > 153:
                 ly = 0
                 s[PPU_MODE] = 2

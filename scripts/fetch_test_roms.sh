@@ -27,4 +27,16 @@ if [[ ! -s "$DEST/dmg-acid2.gb" ]]; then
   curl -fsSL "https://github.com/mattcurrie/dmg-acid2/releases/download/v1.0/dmg-acid2.gb" \
     -o "$DEST/dmg-acid2.gb"
 fi
+# Sound accuracy ROMs go in their own folder (their file names overlap cpu_instrs).
+mkdir -p "$DEST/dmg_sound"
+for rom in 01-registers 02-len%20ctr 03-trigger 04-sweep 05-sweep%20details \
+  06-overflow%20on%20trigger 07-len%20sweep%20period%20sync 08-len%20ctr%20during%20power \
+  09-wave%20read%20while%20on 10-wave%20trigger%20while%20on 11-regs%20after%20power \
+  12-wave%20write%20while%20on; do
+  out="$DEST/dmg_sound/$(echo "$rom" | sed 's/%20/_/g').gb"
+  if [[ ! -s "$out" ]]; then
+    echo "fetching dmg_sound/$rom"
+    curl -fsSL "$BASE/dmg_sound/rom_singles/$rom.gb" -o "$out"
+  fi
+done
 echo "done: $(ls "$DEST" | wc -l) ROMs in $DEST"

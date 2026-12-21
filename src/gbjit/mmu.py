@@ -9,7 +9,8 @@ arithmetic.
 
 from __future__ import annotations
 
-from ._jit import jit, jit_inline
+from ._jit import i64, jit, jit_inline
+from .apu import apu_read, apu_sync, apu_write
 from .ppu import lcd_off, lcd_on, update_stat
 from .rtc import rtc_latch, rtc_read, rtc_write
 from .state import (
@@ -109,7 +110,7 @@ def mbc_write(s, a, v):
 @jit
 def io_read(m, s, a):
     if a == 0xFF00:
-        sel = int(m[0xFF00]) & 0x30
+        sel = i64(m[0xFF00]) & 0x30
         joy = int(s[JOY])
         low = 0x0F
         if (sel & 0x10) == 0:
@@ -119,35 +120,37 @@ def io_read(m, s, a):
         return 0xC0 | sel | (low & 0x0F)
     if a == 0xFF04:
         return (int(s[DIV_COUNTER]) >> 8) & 0xFF
+    if 0xFF10 <= a < 0xFF40:
+        return apu_read(m, s, a)
     if a == 0xFF0F:
-        return int(m[0xFF0F]) | 0xE0
-    return int(m[a])
+        return i64(m[0xFF0F]) | 0xE0
+    return i64(m[a])
 
 
 @jit_inline
 def rb(m, rom, ram, s, a):
     if a < 0x4000:
-        return int(rom[int(s[ROM0_OFF]) + a])
+        return i64(rom[int(s[ROM0_OFF]) + a])
     if a < 0x8000:
-        return int(rom[int(s[ROM1_OFF]) + a - 0x4000])
+        return i64(rom[int(s[ROM1_OFF]) + a - 0x4000])
     if a < 0xA000:
-        return int(m[a])
+        return i64(m[a])
     if a < 0xC000:
         off = int(s[RAM_OFF])
         if off < 0:
             return rtc_read(s) if off == -2 else 0xFF
-        return int(ram[(off + a - 0xA000) % int(s[RAM_SIZE])])
+        return i64(ram[(off + a - 0xA000) % int(s[RAM_SIZE])])
     if a < 0xE000:
-        return int(m[a])
+        return i64(m[a])
     if a < 0xFE00:
-        return int(m[a - 0x2000])
+        return i64(m[a - 0x2000])
     if a < 0xFEA0:
-        return int(m[a])
+        return i64(m[a])
     if a < 0xFF00:
         return 0xFF
     if a < 0xFF80:
         return io_read(m, s, a)
-    return int(m[a])
+    return i64(m[a])
 
 
 @jit
@@ -161,7 +164,7 @@ def io_write(m, rom, ram, s, a, v):
                 m[SERIAL_BASE + n] = m[0xFF01]
                 s[SERIAL_LEN] = n + 1
             m[a] = 0x7E  # transfer completes instantly
-            m[0xFF0F] = int(m[0xFF0F]) | 0x08
+            m[0xFF0F] = i64(m[0xFF0F]) | 0x08
         else:
             m[a] = (v & 0x81) | 0x7E
     elif a == 0xFF04:
@@ -171,22 +174,27 @@ def io_write(m, rom, ram, s, a, v):
     elif a == 0xFF0F:
         m[a] = v | 0xE0
     elif a == 0xFF40:
-        old = int(m[a])
+        old = i64(m[a])
         m[a] = v
         if (old & 0x80) and not (v & 0x80):
             lcd_off(m, s)
         elif not (old & 0x80) and (v & 0x80):
             lcd_on(m, s)
     elif a == 0xFF41:
-        m[a] = (int(m[a]) & 0x07) | (v & 0x78) | 0x80
-        if int(m[0xFF40]) & 0x80:
+        m[a] = (i64(m[a]) & 0x07) | (v & 0x78) | 0x80
+        if i64(m[0xFF40]) & 0x80:
             update_stat(m, s)
     elif a == 0xFF44:
         pass  # LY is read-only
     elif a == 0xFF45:
         m[a] = v
-        if int(m[0xFF40]) & 0x80:
+        if i64(m[0xFF40]) & 0x80:
             update_stat(m, s)
+    elif 0xFF10 <= a <= 0xFF26:
+        apu_write(m, s, a, v)
+    elif 0xFF30 <= a <= 0xFF3F:
+        apu_sync(m, s)
+        m[a] = v
     elif a == 0xFF46:
         m[a] = v
         src = v << 8

@@ -1,4 +1,4 @@
-"""Command-line interface: ``gbjit play|test|bench|info|serve``."""
+"""Command-line interface: ``gbjit play|test|record|bench|info|serve``."""
 
 from __future__ import annotations
 
@@ -44,6 +44,18 @@ def _cmd_test(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def _cmd_record(args: argparse.Namespace) -> int:
+    from .audio import encode_wav, record
+    from .emulator import GameBoy
+
+    gb = GameBoy(args.rom.read_bytes())
+    samples = record(gb, args.frames)
+    args.output.write_bytes(encode_wav(samples))
+    seconds = len(samples) / 44100
+    print(f"wrote {args.output} ({seconds:.1f} s of stereo audio, {len(samples)} samples)")
+    return 0
+
+
 def _cmd_bench(args: argparse.Namespace) -> int:
     from .bench import measure
 
@@ -86,6 +98,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="one JSON object per ROM")
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=_cmd_test)
+
+    p = sub.add_parser("record", help="run a ROM headlessly and save its audio as a WAV file")
+    p.add_argument("rom", type=Path)
+    p.add_argument("-o", "--output", type=Path, default=Path("out.wav"))
+    p.add_argument("--frames", type=int, default=600, help="frames to run (60 frames is 1 s)")
+    p.set_defaults(func=_cmd_record)
 
     p = sub.add_parser("bench", help="measure emulation speed")
     p.add_argument("rom", type=Path, nargs="?")

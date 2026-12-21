@@ -70,8 +70,43 @@ RTC_LH = 47
 RTC_LD = 48
 RTC_LDH = 49
 
-STATE_SIZE = 56
+# --- APU (audio) ------------------------------------------------------------
+APU_POWER = 50
+APU_PENDING = 51  # cycles not yet processed by the APU
+APU_SEQ_CLK = 52  # cycles into the current 8192-cycle frame-sequencer step
+APU_SEQ_STEP = 53  # the NEXT sequencer step to run (0-7)
+APU_SAMPLE_ACC = 54  # fixed-point sample-rate accumulator
+APU_WRITE = 55  # total stereo frames written to the ring buffer
+APU_HP_L = 56  # DC-blocking filter state
+APU_HP_R = 57
+
+# Channel blocks. Squares share one layout so one set of functions serves both.
+CH1 = 58  # 10 slots
+CH2 = 68  # 10 slots
+CH3 = 78  # 4 slots
+CH4 = 82  # 6 slots
+APU_ACC = 88  # 4 slots: level x cycles integrated over the current sample
+APU_ACC_N = 92  # cycles integrated into the current sample
+
+(
+    SQ_ON,
+    SQ_TIMER,
+    SQ_POS,
+    SQ_VOL,
+    SQ_ENV,
+    SQ_LEN,
+    SQ_SHADOW,
+    SQ_SWEEP_T,
+    SQ_SWEEP_EN,
+    SQ_NEG_USED,
+) = range(10)
+W_ON, W_TIMER, W_POS, W_LEN = range(4)
+N_ON, N_TIMER, N_VOL, N_ENV, N_LEN, N_LFSR = range(6)
+
+STATE_SIZE = 96
 CYCLES_PER_SECOND = 4194304
+CPU_HZ = CYCLES_PER_SECOND
+AUDIO_RATE = 44100
 
 # --- flag bits ----------------------------------------------------------------
 FLAG_Z = 0x80
@@ -86,7 +121,9 @@ SERIAL_CAP = 0x1000
 LINE_BG = 0x11000  # per-scanline BG colour indices (sprite priority)
 CLAIM = 0x11100  # per-scanline "pixel already claimed by a sprite"
 SPR_LIST = 0x11200  # up to 10 OAM indices selected for the current line
-MEM_SIZE = 0x11300
+AUDIO_BASE = 0x11300  # ring buffer of int16 stereo frames (little-endian)
+AUDIO_CAP = 4096  # frames (about 93 ms)
+MEM_SIZE = AUDIO_BASE + AUDIO_CAP * 4
 
 # --- screen -------------------------------------------------------------------
 SCREEN_W = 160

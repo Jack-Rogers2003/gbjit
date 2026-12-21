@@ -19,10 +19,11 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 
 - **Correct.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching) and `instr_timing`, and renders `dmg-acid2` with **zero differing pixels** against the published reference.
 - **Fast.** Roughly **26-37x faster than the same source run as plain Python**, and 12-16x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
+- **Sound.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes 9 of the 12 Blargg `dmg_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
 - A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
 - **Containerised with the JIT pre-warmed**, so the first request does not wait for compilation.
-- **~150 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
+- **~185 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
 
@@ -68,6 +69,12 @@ PASSED   cpu_instrs.gb                      3197 frames       958 fps (16x realt
 PASSED   instr_timing.gb                      37 frames      1188 fps (20x realtime)
 ```
 
+### Record audio
+
+```bash
+uv run gbjit record game.gb -o out.wav --frames 600   # 10 s of stereo audio, no window needed
+```
+
 ### Run the service
 
 ```bash
@@ -106,6 +113,7 @@ Everything is plain HTTP and JSON (screenshots are PNG). Interactive OpenAPI doc
 | `GET` / `DELETE` | `/roms`, `/roms/{id}` | List, inspect, delete (deleting a ROM also deletes its states) |
 | `POST` | `/roms/{id}/run?frames=N` | **Headless run**: returns the serial output, a pass/fail verdict, fps and a screen hash |
 | `GET` | `/roms/{id}/screenshot` | PNG of the screen after N frames |
+| `GET` | `/roms/{id}/audio.wav` | Stereo 44.1 kHz WAV of the first N frames of audio |
 | `POST` | `/sessions` | Start an emulation session (optionally from a stored state) |
 | `POST` | `/sessions/{sid}/step` | Press/release buttons and advance N frames |
 | `GET` | `/sessions/{sid}/screen.png` | Current screen |
@@ -175,6 +183,8 @@ flowchart LR
 | `cpu.py` | LR35902 instruction decode and execute, interrupts, HALT (incl. the HALT bug), EI delay |
 | `mmu.py` | Address decoding, MBC1/MBC3/MBC5 banking, I/O registers, OAM DMA, serial capture |
 | `rtc.py` | MBC3 real-time clock: latching, halt, day carry |
+| `apu.py` | Sound: pulse, wave and noise channels, frame sequencer, mixing, sample ring buffer |
+| `audio.py` | Recording audio from a running machine, WAV encoding |
 | `ppu.py` | Mode timing, STAT/VBlank interrupts, background, window and sprite rendering |
 | `timer.py` | DIV/TIMA with falling-edge semantics |
 | `core.py` | The frame loops. The only functions Python calls in the hot path |
@@ -230,11 +240,17 @@ Compiled code is cached on disk (`cache=True`). The Docker image runs a warm-up 
 **10. The real-time clock costs the hot loop nothing.**
 The MBC3 clock runs on *emulated* time (4,194,304 cycles per second) and is evaluated lazily: the elapsed cycles are folded in only when a game reads, writes or latches an RTC register. That keeps it deterministic (headless runs, tests and save states always agree) and adds no per-instruction work. `.sav` files for clock cartridges carry the standard 48-byte footer with a wall-clock timestamp, so the clock catches up for the time the game was switched off.
 
-**11. Parallel by construction.**
+**11. Audio is lazy, anti-aliased and integer-only.**
+The sound unit adds each instruction's cycles to a counter and does real work only about once per output sample, or just before a game touches an audio register, so register reads and writes still see the right moment. Each channel's level is *integrated* over every cycle of an output sample (a box filter) rather than point-sampled, so high pitches do not alias into noise. Samples go through a DC-blocking filter into a ring buffer that lives inside the main memory array, with no allocation and no floating point in the loop. Python drains the buffer once per frame. In the player, the next frame is only run once the previous frame's audio has started playing, so audio paces emulation instead of drifting against a wall clock.
+
+**12. Parallel by construction.**
 `nogil=True` on every compiled function means emulator sessions on different threads can run concurrently. (`benchmarks/bench.py --threads N` measures the scaling on a multi-core machine.)
 
-**12. The same code is also an interpreter.**
+**13. The same code is also an interpreter.**
 With `NUMBA_DISABLE_JIT=1` the core runs as plain Python, which gives an honest baseline for benchmarks and a core you can step through in a debugger (there is a VS Code launch configuration for it). A test asserts that the compiled and interpreted runs produce identical output, which also guards against numba integer-typing surprises.
+
+**14. Two numba traps, designed out.**
+First, `int(x)` on a numba byte is a no-op, and mixing unsigned bytes with signed ints can silently promote to float64. All byte reads go through an explicit `i64()` conversion (a real int64 when compiled, a plain `int` when interpreted). Second, numba only invalidates a cached function when its *own* file changes, so a stale kernel can survive an edit to a file it calls into (this really happened during development). The cache directory is therefore named after a hash of the package source.
 
 ### Optimisation log
 
@@ -253,7 +269,7 @@ Each step measured on the same ROM (`09-op r,r`) on the same machine; the machin
 Targets the original DMG Game Boy. Honest scope:
 
 - **Timing is instruction-granular, not M-cycle-granular.** Each instruction's total cycle count is exact (verified by `instr_timing`), but memory accesses within an instruction are not individually timed, so tests like `mem_timing` are expected to fail.
-- **No audio (APU).** Registers are stored but no sound is generated.
+- **Audio is accurate for normal use, not to the cycle.** It passes the register, length-counter, trigger, sweep, power and register-after-power `dmg_sound` tests (9 of 12). The three that fail (`09`, `10`, `12`) probe wave-RAM access *while the wave channel is playing*, which needs per-memory-access timing. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
 - **PPU mode 3 has a fixed 172-cycle length**, and VRAM/OAM access is never blocked; a few demos that depend on mid-line effects will differ.
 - **OAM DMA is instantaneous.**
 - **MBC1, MBC3 (including the real-time clock) and MBC5 are supported.** MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
@@ -262,7 +278,7 @@ Targets the original DMG Game Boy. Honest scope:
 ## Testing
 
 ```bash
-uv run pytest            # ~150 tests, about 10 s once compiled
+uv run pytest            # ~185 tests, about 10 s once compiled
 uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
 ```
 
@@ -271,10 +287,11 @@ uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_r
 | CPU | Randomised ALU checks against a reference model for all eight operations; flags, DAA, 16-bit arithmetic, per-instruction cycle counts, EI delay, interrupt priority, HALT and the HALT bug |
 | Timer / PPU | DIV/TIMA frequencies and overflow interrupts; tile, scroll, window, sprite priority/flip/8x16, the 10-sprites-per-line limit, STAT/LYC interrupts, LCD on/off |
 | Cartridge | Header parsing, validation, MBC1/3/5 banking, RAM enable and banking, echo RAM |
+| Audio | Pitch of each channel measured by FFT of the recorded output, duty cycles, envelopes (up and down), length counters, sweep and its overflow, panning, master volume, power-off, register masks, sample rate vs emulated time, ring-buffer overflow, determinism across save states |
 | Real-time clock | Latching, field rollover, sticky day carry, halt, register writes, save-state and `.sav` round trips, offline catch-up |
 | Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
 | Service | Storage lifecycle and cascades, every API route, error codes, limits |
-| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `dmg-acid2` screen hash |
+| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, nine of the twelve `dmg_sound` ROMs, `dmg-acid2` screen hash |
 | Equivalence | Compiled core vs. pure-Python interpretation of the same source |
 
 Test ROMs are downloaded by a script and never committed.
@@ -310,16 +327,16 @@ make check       # ruff + ty + pytest
 make fmt         # apply ruff fixes and formatting
 make test-roms   # fetch and run the hardware test ROMs
 make bench       # pure Python vs compiled
-make clean       # drop caches (see note)
+make clean       # remove tool caches
 ```
 
 VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty). Format-on-save, pytest discovery and debug configurations for `play` and `serve` are preconfigured, including one that runs the core as plain Python so you can set breakpoints inside the CPU.
 
-> **Cache note.** numba tracks changes per source file, not across the files a function calls into. If you edit a module that other compiled modules use (for example `ppu.py`) and see stale behaviour, run `make clean` once.
+> **Cache note.** Compiled code is cached under `~/.cache/gbjit/numba/<source hash>` (override with `GBJIT_CACHE_DIR`, or set `NUMBA_CACHE_DIR` to take full control). The directory name changes whenever any source file changes, so a stale kernel can never be reused after an edit.
 
 ## Roadmap
 
-Audio (APU), M-cycle-accurate memory timing, a pixel-FIFO PPU, Game Boy Color support, WebSocket streaming of frames from sessions.
+M-cycle-accurate memory timing (which would also unlock the last three sound ROMs), a pixel-FIFO PPU, Game Boy Color support, WebSocket streaming of frames from sessions.
 
 ## Legal
 

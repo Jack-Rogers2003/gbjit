@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from ._jit import jit
 from ._views import i64_view, u8_view
+from .apu import apu_step
 from .cpu import cpu_step
 from .ppu import ppu_step
 from .state import CYCLES, CYCLES_PER_FRAME, FRAME_READY, MEM_SIZE, SCREEN_H, SCREEN_W, STATE_SIZE
@@ -27,6 +28,7 @@ def step(m, rom, ram, s, fb):
     cycles = cpu_step(m, rom, ram, s)
     timer_step(m, s, cycles)
     ppu_step(m, s, fb, cycles)
+    apu_step(m, s, cycles)
     s[CYCLES] += cycles
     return cycles
 
