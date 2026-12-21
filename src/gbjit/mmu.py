@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from ._jit import jit, jit_inline
 from .ppu import lcd_off, lcd_on, update_stat
+from .rtc import rtc_latch, rtc_read, rtc_write
 from .state import (
     DIV_COUNTER,
     JOY,
@@ -24,6 +25,8 @@ from .state import (
     ROM0_OFF,
     ROM1_OFF,
     ROM_BANKS,
+    RTC_PRESENT,
+    RTC_SEL,
     SERIAL_BASE,
     SERIAL_CAP,
     SERIAL_LEN,
@@ -41,6 +44,7 @@ def mbc_update(s):
     rom0 = 0
     rom1 = 0x4000
     ram_bank = 0
+    rtc_sel = -1
     if kind == 1:
         rom1 = (((b2 << 5) | b1) % banks) * 0x4000
         if s[MBC_MODE]:
@@ -48,14 +52,22 @@ def mbc_update(s):
             ram_bank = b2
     elif kind == 3:
         rom1 = (b1 % banks) * 0x4000
-        ram_bank = b2 if b2 <= 3 else -1  # 8..12 would select RTC registers
+        if b2 <= 3:
+            ram_bank = b2
+        else:
+            ram_bank = -1
+            if 8 <= b2 <= 12:
+                rtc_sel = b2 - 8
     elif kind == 5:
         rom1 = (b1 % banks) * 0x4000
         ram_bank = b2
     s[ROM0_OFF] = rom0
     s[ROM1_OFF] = rom1
+    s[RTC_SEL] = rtc_sel
     size = int(s[RAM_SIZE])
-    if (not s[RAM_ENABLE]) or size == 0 or ram_bank < 0:
+    if rtc_sel >= 0 and s[RAM_ENABLE] and s[RTC_PRESENT]:
+        s[RAM_OFF] = -2  # sentinel: $A000-$BFFF currently maps an RTC register
+    elif (not s[RAM_ENABLE]) or size == 0 or ram_bank < 0:
         s[RAM_OFF] = -1
     else:
         s[RAM_OFF] = (ram_bank * 0x2000) % size
@@ -82,6 +94,8 @@ def mbc_write(s, a, v):
             s[MBC_B1] = b if b != 0 else 1
         elif a < 0x6000:
             s[MBC_B2] = v & 0x0F
+        elif s[RTC_PRESENT]:
+            rtc_latch(s, v)
     elif kind == 5:
         if a < 0x3000:
             s[MBC_B1] = (int(s[MBC_B1]) & 0x100) | v
@@ -121,7 +135,7 @@ def rb(m, rom, ram, s, a):
     if a < 0xC000:
         off = int(s[RAM_OFF])
         if off < 0:
-            return 0xFF
+            return rtc_read(s) if off == -2 else 0xFF
         return int(ram[(off + a - 0xA000) % int(s[RAM_SIZE])])
     if a < 0xE000:
         return int(m[a])
@@ -193,6 +207,8 @@ def wb(m, rom, ram, s, a, v):
         off = int(s[RAM_OFF])
         if off >= 0:
             ram[(off + a - 0xA000) % int(s[RAM_SIZE])] = v
+        elif off == -2:
+            rtc_write(s, v)
     elif a < 0xE000:
         m[a] = v
     elif a < 0xFE00:

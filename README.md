@@ -21,7 +21,8 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 - **Fast.** Roughly **26-37x faster than the same source run as plain Python**, and 12-16x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
 - A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
-
+- **Containerised with the JIT pre-warmed**, so the first request does not wait for compilation.
+- **~150 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
 
@@ -173,6 +174,7 @@ flowchart LR
 |---|---|
 | `cpu.py` | LR35902 instruction decode and execute, interrupts, HALT (incl. the HALT bug), EI delay |
 | `mmu.py` | Address decoding, MBC1/MBC3/MBC5 banking, I/O registers, OAM DMA, serial capture |
+| `rtc.py` | MBC3 real-time clock: latching, halt, day carry |
 | `ppu.py` | Mode timing, STAT/VBlank interrupts, background, window and sprite rendering |
 | `timer.py` | DIV/TIMA with falling-edge semantics |
 | `core.py` | The frame loops. The only functions Python calls in the hot path |
@@ -225,10 +227,13 @@ Small helpers on the hot path (bus read, operand access, push/pop, ALU) are inli
 **9. Compilation is a one-time cost, and a deployable one.**
 Compiled code is cached on disk (`cache=True`). The Docker image runs a warm-up at build time and sets `NUMBA_CPU_NAME=generic` so the cached machine code is valid on any x86-64 host (about 4% slower than host-tuned code, versus a full recompile whenever the image lands on a different CPU model).
 
-**10. Parallel by construction.**
+**10. The real-time clock costs the hot loop nothing.**
+The MBC3 clock runs on *emulated* time (4,194,304 cycles per second) and is evaluated lazily: the elapsed cycles are folded in only when a game reads, writes or latches an RTC register. That keeps it deterministic (headless runs, tests and save states always agree) and adds no per-instruction work. `.sav` files for clock cartridges carry the standard 48-byte footer with a wall-clock timestamp, so the clock catches up for the time the game was switched off.
+
+**11. Parallel by construction.**
 `nogil=True` on every compiled function means emulator sessions on different threads can run concurrently. (`benchmarks/bench.py --threads N` measures the scaling on a multi-core machine.)
 
-**11. The same code is also an interpreter.**
+**12. The same code is also an interpreter.**
 With `NUMBA_DISABLE_JIT=1` the core runs as plain Python, which gives an honest baseline for benchmarks and a core you can step through in a debugger (there is a VS Code launch configuration for it). A test asserts that the compiled and interpreted runs produce identical output, which also guards against numba integer-typing surprises.
 
 ### Optimisation log
@@ -251,13 +256,13 @@ Targets the original DMG Game Boy. Honest scope:
 - **No audio (APU).** Registers are stored but no sound is generated.
 - **PPU mode 3 has a fixed 172-cycle length**, and VRAM/OAM access is never blocked; a few demos that depend on mid-line effects will differ.
 - **OAM DMA is instantaneous.**
-- **MBC1, MBC3 and MBC5 are supported** (MBC3's real-time clock registers are not). MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
+- **MBC1, MBC3 (including the real-time clock) and MBC5 are supported.** MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
 - **No Game Boy Color mode.**
 
 ## Testing
 
 ```bash
-uv run pytest            # ~135 tests, about 10 s once compiled
+uv run pytest            # ~150 tests, about 10 s once compiled
 uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
 ```
 
@@ -266,6 +271,7 @@ uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_r
 | CPU | Randomised ALU checks against a reference model for all eight operations; flags, DAA, 16-bit arithmetic, per-instruction cycle counts, EI delay, interrupt priority, HALT and the HALT bug |
 | Timer / PPU | DIV/TIMA frequencies and overflow interrupts; tile, scroll, window, sprite priority/flip/8x16, the 10-sprites-per-line limit, STAT/LYC interrupts, LCD on/off |
 | Cartridge | Header parsing, validation, MBC1/3/5 banking, RAM enable and banking, echo RAM |
+| Real-time clock | Latching, field rollover, sticky day carry, halt, register writes, save-state and `.sav` round trips, offline catch-up |
 | Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
 | Service | Storage lifecycle and cascades, every API route, error codes, limits |
 | Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `dmg-acid2` screen hash |
@@ -313,7 +319,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-Audio (APU) and MBC3 RTC, M-cycle-accurate memory timing, a pixel-FIFO PPU, Game Boy Color support, WebSocket streaming of frames from sessions.
+Audio (APU), M-cycle-accurate memory timing, a pixel-FIFO PPU, Game Boy Color support, WebSocket streaming of frames from sessions.
 
 ## Legal
 

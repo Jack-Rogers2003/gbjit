@@ -53,7 +53,25 @@ RAM_OFF = 31  # -1 means "RAM not accessible"
 JOY = 32  # bit set = pressed: R L U D A B Select Start
 SERIAL_LEN = 33
 
-STATE_SIZE = 40
+# --- MBC3 real-time clock ---------------------------------------------------
+RTC_PRESENT = 35
+RTC_LAST = 36  # value of CYCLES at the last sync
+RTC_ACC = 37  # cycles accumulated towards the next second
+RTC_S = 38
+RTC_M = 39
+RTC_H = 40
+RTC_D = 41  # 9-bit day counter
+RTC_FLAGS = 42  # bit 6 = halt, bit 7 = day-counter carry
+RTC_LATCH_PREV = 43  # last value written to the latch register
+RTC_SEL = 44  # selected RTC register 0..4, or -1
+RTC_LS = 45  # latched copies: seconds, minutes, hours, day low, day high/flags
+RTC_LM = 46
+RTC_LH = 47
+RTC_LD = 48
+RTC_LDH = 49
+
+STATE_SIZE = 56
+CYCLES_PER_SECOND = 4194304
 
 # --- flag bits ----------------------------------------------------------------
 FLAG_Z = 0x80
