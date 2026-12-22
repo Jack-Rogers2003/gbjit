@@ -365,10 +365,39 @@ def apu_step(m, s, cycles):
 
 
 # ------------------------------------------------------------ register access
+WAVE_WINDOW = 2  # CPU access works when the channel's next fetch is this close
+WAVE_TRIGGER_DELAY = 7  # extra cycles before the first fetch after a trigger (DMG)
+
+
+@jit
+def _wave_reachable(m, s):
+    """While channel 3 plays, the CPU can only reach the byte the channel is
+    about to fetch, and only in the few cycles before the fetch. Returns that
+    byte's index, or -1 when wave RAM is not reachable at this instant.
+    (Values calibrated against the dmg_sound wave-RAM test ROMs.)"""
+    if int(s[CH3 + W_TIMER]) <= WAVE_WINDOW:
+        return ((int(s[CH3 + W_POS]) + 1) & 31) >> 1
+    return -1
+
+
+@jit
+def wave_ram_write(m, s, a, v):
+    apu_sync(m, s)
+    if s[CH3 + W_ON]:
+        idx = _wave_reachable(m, s)
+        if idx >= 0:
+            m[0xFF30 + idx] = v
+    else:
+        m[a] = v
+
+
 @jit
 def apu_read(m, s, a):
     apu_sync(m, s)
     if a >= 0xFF30:
+        if s[CH3 + W_ON]:
+            idx = _wave_reachable(m, s)
+            return 0xFF if idx < 0 else i64(m[0xFF30 + idx])
         return i64(m[a])
     if a == 0xFF26:
         status = 0x70
@@ -499,7 +528,7 @@ def apu_write(m, s, a, v):
         if _length_write(s, CH3 + W_ON, CH3 + W_LEN, 256, was, v):
             s[CH3 + W_ON] = 1 if (i64(m[0xFF1A]) & 0x80) else 0
             freq = i64(m[0xFF1D]) | ((i64(m[0xFF1E]) & 7) << 8)
-            s[CH3 + W_TIMER] = (2048 - freq) * 2
+            s[CH3 + W_TIMER] = (2048 - freq) * 2 + WAVE_TRIGGER_DELAY
             s[CH3 + W_POS] = 0
     elif a == 0xFF20:
         m[a] = v

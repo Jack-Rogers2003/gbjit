@@ -14,7 +14,6 @@ instruction took and the caller advances the timer and PPU by that amount.
 from __future__ import annotations
 
 from ._jit import i64, jit, jit_inline
-from .mmu import rb, wb
 from .state import (
     HALT_BUG,
     HALTED,
@@ -25,19 +24,20 @@ from .state import (
     R_F,
     SP,
 )
+from .timing import cread, cwrite, finish, tick
 
 
 @jit_inline
 def _rb16(m, rom, ram, s, a):
-    return rb(m, rom, ram, s, a) | (rb(m, rom, ram, s, (a + 1) & 0xFFFF) << 8)
+    return cread(m, rom, ram, s, a) | (cread(m, rom, ram, s, (a + 1) & 0xFFFF) << 8)
 
 
 @jit_inline
 def _push(m, rom, ram, s, v):
     sp = (int(s[SP]) - 2) & 0xFFFF
     s[SP] = sp
-    wb(m, rom, ram, s, sp, v & 0xFF)
-    wb(m, rom, ram, s, (sp + 1) & 0xFFFF, v >> 8)
+    cwrite(m, rom, ram, s, sp, v & 0xFF)
+    cwrite(m, rom, ram, s, (sp + 1) & 0xFFFF, v >> 8)
 
 
 @jit_inline
@@ -52,7 +52,7 @@ def _pop(m, rom, ram, s):
 def _fetch8(m, rom, ram, s):
     pc = int(s[PC])
     s[PC] = (pc + 1) & 0xFFFF
-    return rb(m, rom, ram, s, pc)
+    return cread(m, rom, ram, s, pc)
 
 
 @jit_inline
@@ -64,14 +64,14 @@ def _fetch16(m, rom, ram, s):
 @jit_inline
 def _get_r(m, rom, ram, s, r):
     if r == 6:
-        return rb(m, rom, ram, s, (int(s[4]) << 8) | int(s[5]))
+        return cread(m, rom, ram, s, (int(s[4]) << 8) | int(s[5]))
     return int(s[r])
 
 
 @jit_inline
 def _set_r(m, rom, ram, s, r, v):
     if r == 6:
-        wb(m, rom, ram, s, (int(s[4]) << 8) | int(s[5]), v)
+        cwrite(m, rom, ram, s, (int(s[4]) << 8) | int(s[5]), v)
     else:
         s[r] = v & 0xFF
 
@@ -250,8 +250,11 @@ def _add_sp_e(s, e):
 
 
 @jit
-def cpu_step(m, rom, ram, s):
-    """Execute one instruction (or interrupt dispatch). Returns T-cycles."""
+def cpu_exec(m, rom, ram, s):
+    """Execute one instruction (or interrupt dispatch) and return its T-cycles.
+
+    Memory accesses advance the peripherals as they happen; whatever remains
+    undelivered is handled by :func:`cpu_step`."""
     # EI enables interrupts only after the instruction that follows it.
     if s[IME_PENDING] > 0:
         s[IME_PENDING] -= 1
@@ -267,6 +270,8 @@ def cpu_step(m, rom, ram, s):
             while not (pending & (1 << bit)):
                 bit += 1
             m[0xFF0F] = i64(m[0xFF0F]) & ~(1 << bit)
+            tick(s)  # dispatch: two internal cycles, two pushes, one internal
+            tick(s)
             _push(m, rom, ram, s, int(s[PC]))
             s[PC] = 0x40 + bit * 8
             return 20
@@ -274,7 +279,7 @@ def cpu_step(m, rom, ram, s):
         return 4
 
     pc = int(s[PC])
-    op = rb(m, rom, ram, s, pc)
+    op = cread(m, rom, ram, s, pc)
     if s[HALT_BUG]:  # HALT with IME=0 and an interrupt pending: PC fails to advance
         s[HALT_BUG] = 0
     else:
@@ -308,11 +313,11 @@ def cpu_step(m, rom, ram, s):
             if y == 1:  # LD (a16),SP
                 a = _fetch16(m, rom, ram, s)
                 sp = int(s[SP])
-                wb(m, rom, ram, s, a, sp & 0xFF)
-                wb(m, rom, ram, s, (a + 1) & 0xFFFF, sp >> 8)
+                cwrite(m, rom, ram, s, a, sp & 0xFF)
+                cwrite(m, rom, ram, s, (a + 1) & 0xFFFF, sp >> 8)
                 return 20
-            if y == 2:  # STOP
-                _fetch8(m, rom, ram, s)
+            if y == 2:  # STOP (the padding byte is skipped, not fetched)
+                s[PC] = (int(s[PC]) + 1) & 0xFFFF
                 return 4
             e = _fetch8(m, rom, ram, s)
             if y == 3 or _cond(s, y - 4):  # JR / JR cc
@@ -343,9 +348,9 @@ def cpu_step(m, rom, ram, s):
                 addr = _get_rp(s, 2)
                 _set_rp(s, 2, addr + (1 if p == 2 else -1))
             if q == 0:
-                wb(m, rom, ram, s, addr, int(s[R_A]))
+                cwrite(m, rom, ram, s, addr, int(s[R_A]))
             else:
-                s[R_A] = rb(m, rom, ram, s, addr)
+                s[R_A] = cread(m, rom, ram, s, addr)
             return 8
         if z == 3:  # INC/DEC rp
             _set_rp(s, p, _get_rp(s, p) + (-1 if q else 1))
@@ -391,14 +396,15 @@ def cpu_step(m, rom, ram, s):
     if z == 0:
         if y < 4:  # RET cc
             if _cond(s, y):
+                tick(s)  # the condition check takes a cycle before the pops
                 s[PC] = _pop(m, rom, ram, s)
                 return 20
             return 8
         if y == 4:  # LDH (a8),A
-            wb(m, rom, ram, s, 0xFF00 | _fetch8(m, rom, ram, s), int(s[R_A]))
+            cwrite(m, rom, ram, s, 0xFF00 | _fetch8(m, rom, ram, s), int(s[R_A]))
             return 12
         if y == 6:  # LDH A,(a8)
-            s[R_A] = rb(m, rom, ram, s, 0xFF00 | _fetch8(m, rom, ram, s))
+            s[R_A] = cread(m, rom, ram, s, 0xFF00 | _fetch8(m, rom, ram, s))
             return 12
         e = _fetch8(m, rom, ram, s)
         r = _add_sp_e(s, e)
@@ -436,16 +442,16 @@ def cpu_step(m, rom, ram, s):
                 return 16
             return 12
         if y == 4:  # LD (C),A
-            wb(m, rom, ram, s, 0xFF00 | int(s[1]), int(s[R_A]))
+            cwrite(m, rom, ram, s, 0xFF00 | int(s[1]), int(s[R_A]))
             return 8
         if y == 6:  # LD A,(C)
-            s[R_A] = rb(m, rom, ram, s, 0xFF00 | int(s[1]))
+            s[R_A] = cread(m, rom, ram, s, 0xFF00 | int(s[1]))
             return 8
         a = _fetch16(m, rom, ram, s)
         if y == 5:  # LD (a16),A
-            wb(m, rom, ram, s, a, int(s[R_A]))
+            cwrite(m, rom, ram, s, a, int(s[R_A]))
         else:  # LD A,(a16)
-            s[R_A] = rb(m, rom, ram, s, a)
+            s[R_A] = cread(m, rom, ram, s, a)
         return 16
     if z == 3:
         if y == 0:  # JP nn
@@ -465,6 +471,7 @@ def cpu_step(m, rom, ram, s):
         if y < 4:  # CALL cc,nn
             a = _fetch16(m, rom, ram, s)
             if _cond(s, y):
+                tick(s)
                 _push(m, rom, ram, s, int(s[PC]))
                 s[PC] = a
                 return 24
@@ -472,6 +479,7 @@ def cpu_step(m, rom, ram, s):
         return 4
     if z == 5:
         if q == 0:  # PUSH
+            tick(s)
             if p == 3:
                 _push(m, rom, ram, s, (int(s[R_A]) << 8) | int(s[R_F]))
             else:
@@ -479,6 +487,7 @@ def cpu_step(m, rom, ram, s):
             return 16
         if p == 0:  # CALL nn
             a = _fetch16(m, rom, ram, s)
+            tick(s)
             _push(m, rom, ram, s, int(s[PC]))
             s[PC] = a
             return 24
@@ -487,6 +496,15 @@ def cpu_step(m, rom, ram, s):
         _alu(s, y, _fetch8(m, rom, ram, s))
         return 8
     # z == 7: RST
+    tick(s)
     _push(m, rom, ram, s, int(s[PC]))
     s[PC] = y * 8
     return 16
+
+
+@jit_inline
+def cpu_step(m, rom, ram, s):
+    """Execute one instruction; the timer, PPU and APU advance with it."""
+    cycles = cpu_exec(m, rom, ram, s)
+    finish(m, s, cycles)
+    return cycles

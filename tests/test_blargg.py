@@ -51,9 +51,8 @@ def test_dmg_acid2_matches_reference_screen():
 
 # The dmg_sound ROMs show their verdict on screen only (nothing on the serial
 # port), so each is checked by the hash of the final 160x144 screen. Every hash
-# below is the "Passed" screen. Not listed: 09-wave read while on, 10-wave
-# trigger while on and 12-wave write while on. They probe wave-RAM access timing
-# to the cycle, which needs per-memory-access timing (see the README roadmap).
+# below is the "Passed" screen. Not listed: 10-wave trigger while on, which
+# probes the DMG's wave-RAM corruption on retrigger (not modelled).
 SOUND_PASSED_SCREENS = {
     "01-registers": "889a65d03aafcb1eaf083cc5c427d52131df4ea5f94b18696e4e0ba22c761980",
     "02-len_ctr": "fe526b2e378dba4ce9b8b840badcc38cc97dc624400ab78274d51e25754e1b03",
@@ -63,7 +62,9 @@ SOUND_PASSED_SCREENS = {
     "06-overflow_on_trigger": "ab0917bbc7bb37e7391ee4d8ca6f081973efb96ddbd9b8348d5386a2f965dd5c",
     "07-len_sweep_period_sync": "369d16a00aa27bcbfc14005afeb534cfe8a26217686aa1762f93977344168947",
     "08-len_ctr_during_power": "5c9d5695656d3fc1f1d8a8667afcd925e115d56754191da9aa902014164412a4",
+    "09-wave_read_while_on": "26bb0a120351c825a3d1a4cf7fa6714daccb2a4d6a8e9b9232cb4af4ae818358",
     "11-regs_after_power": "be757e3af99787512f4a5c1701c75750781689f8c013cd9d3743b2f9ce76e585",
+    "12-wave_write_while_on": "d9d8e15275108ace66ecec6205bf13e4fb4bee1ecb3582745e36916ff9ebe14c",
 }
 
 
@@ -78,3 +79,43 @@ def test_dmg_sound(name):
     gb = GameBoy(path.read_bytes())
     gb.run_frames(1500)
     assert gb.screen_hash() == SOUND_PASSED_SCREENS[name]
+
+
+# --- memory access timing -----------------------------------------------------
+MEM_TIMING_SERIAL = [
+    "mem_timing_individual_01-read_timing",
+    "mem_timing_individual_02-write_timing",
+    "mem_timing_individual_03-modify_timing",
+    "mem_timing_mem_timing",
+]
+
+# The mem_timing-2 ROMs report on screen only; hashes of their "Passed" screens.
+MEM_TIMING2_SCREENS = {
+    "01-read_timing": "3760ee8b57c6c2ab056d4b7d031f2faff9776798952ec86792d42612709d5182",
+    "02-write_timing": "9188cba9c59c99056ae1d3c826647f0cd20fc06e42d419d2b7e58813c2ce787d",
+    "03-modify_timing": "55c3c37f0cb5f9c806294aef2d8ca6c884c9067f61c1213df4bfcad8c22ac157",
+}
+
+
+def _timing_rom(name):
+    path = ROM_DIR / "timing" / f"{name}.gb"
+    if not path.exists():
+        pytest.skip("run scripts/fetch_test_roms.sh to download the timing ROMs")
+    return path.read_bytes()
+
+
+@pytest.mark.blargg
+@pytest.mark.parametrize("name", MEM_TIMING_SERIAL)
+def test_mem_timing(name):
+    result = run_headless(_timing_rom(name), max_frames=3000)
+    assert result.status == "passed", result.serial
+
+
+@pytest.mark.blargg
+@pytest.mark.parametrize("name", sorted(MEM_TIMING2_SCREENS))
+def test_mem_timing_2(name):
+    from gbjit import GameBoy
+
+    gb = GameBoy(_timing_rom(f"mem_timing-2_rom_singles_{name}"))
+    gb.run_frames(1800)
+    assert gb.screen_hash() == MEM_TIMING2_SCREENS[name]

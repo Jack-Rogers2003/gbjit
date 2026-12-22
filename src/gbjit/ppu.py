@@ -15,6 +15,7 @@ from __future__ import annotations
 from ._jit import i64, jit, jit_inline
 from .state import (
     CLAIM,
+    FB_BASE,
     FRAME_READY,
     FRAMES,
     LINE_BG,
@@ -72,7 +73,7 @@ def lcd_on(m, s):
 
 
 @jit
-def _draw_tile_row(m, s, fb, base, row_addr, fine_y, start_px, x0, unsigned, bgp):
+def _draw_tile_row(m, s, base, row_addr, fine_y, start_px, x0, unsigned, bgp):
     """Draw background/window pixels for one scanline from ``x0`` to the right
     edge. ``start_px`` is the map-space X of pixel ``x0``."""
     x = x0
@@ -87,7 +88,7 @@ def _draw_tile_row(m, s, fb, base, row_addr, fine_y, start_px, x0, unsigned, bgp
             sh = 7 - bit
             c = (((hi >> sh) & 1) << 1) | ((lo >> sh) & 1)
             m[LINE_BG + x] = c
-            fb[base + x] = (bgp >> (c * 2)) & 3
+            m[base + x] = (bgp >> (c * 2)) & 3
             x += 1
             px += 1
             bit += 1
@@ -99,10 +100,10 @@ def _sprite_key(m, idx):
 
 
 @jit
-def render_line(m, s, fb):
+def render_line(m, s):
     ly = i64(m[0xFF44])
     lcdc = i64(m[0xFF40])
-    base = ly * 160
+    base = FB_BASE + ly * 160
     bgp = i64(m[0xFF47])
     unsigned = (lcdc & 0x10) != 0
 
@@ -112,11 +113,11 @@ def render_line(m, s, fb):
         y = (ly + i64(m[0xFF42])) & 0xFF
         map_base = 0x9C00 if (lcdc & 0x08) else 0x9800
         row_addr = map_base + (y >> 3) * 32
-        _draw_tile_row(m, s, fb, base, row_addr, y & 7, scx, 0, unsigned, bgp)
+        _draw_tile_row(m, s, base, row_addr, y & 7, scx, 0, unsigned, bgp)
     else:
         for x in range(160):
             m[LINE_BG + x] = 0
-            fb[base + x] = 0
+            m[base + x] = 0
 
     # ---- window -----------------------------------------------------------
     if (lcdc & 0x21) == 0x21 and ly >= i64(m[0xFF4A]):
@@ -126,7 +127,7 @@ def render_line(m, s, fb):
             wl = int(s[WIN_LINE])
             row_addr = map_base + (wl >> 3) * 32
             x0 = wx if wx > 0 else 0
-            _draw_tile_row(m, s, fb, base, row_addr, wl & 7, x0 - wx, x0, unsigned, bgp)
+            _draw_tile_row(m, s, base, row_addr, wl & 7, x0 - wx, x0, unsigned, bgp)
             s[WIN_LINE] = wl + 1
 
     # ---- sprites ----------------------------------------------------------
@@ -180,7 +181,7 @@ def render_line(m, s, fb):
                     m[CLAIM + px] = 1
                     if (attr & 0x80) and m[LINE_BG + px] != 0:
                         continue
-                    fb[base + px] = (pal >> (c * 2)) & 3
+                    m[base + px] = (pal >> (c * 2)) & 3
 
 
 @jit
@@ -195,7 +196,7 @@ def mode_length(mode):
 
 
 @jit
-def ppu_advance(m, s, fb):
+def ppu_advance(m, s):
     """Slow path: cross one or more mode boundaries."""
     changed = False
     while True:
@@ -210,7 +211,7 @@ def ppu_advance(m, s, fb):
             s[PPU_MODE] = 3
         elif mode == 3:
             s[PPU_MODE] = 0
-            render_line(m, s, fb)
+            render_line(m, s)
         elif mode == 0:
             ly = i64(m[0xFF44]) + 1
             m[0xFF44] = ly
@@ -234,10 +235,10 @@ def ppu_advance(m, s, fb):
 
 
 @jit_inline
-def ppu_step(m, s, fb, cycles):
+def ppu_step(m, s, cycles):
     """Fast path, executed after every instruction: one add and one compare.
     ``PPU_NEXT`` is the sentinel ``NEVER`` while the LCD is off."""
     clk = s[PPU_CLOCK] + cycles
     s[PPU_CLOCK] = clk
     if clk >= s[PPU_NEXT]:
-        ppu_advance(m, s, fb)
+        ppu_advance(m, s)
