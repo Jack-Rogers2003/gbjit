@@ -27,6 +27,8 @@ from .state import (
     BUTTONS,
     CYCLES,
     DIV_COUNTER,
+    FB_BASE,
+    FB_SIZE,
     FRAMES,
     IME,
     JOY,
@@ -75,7 +77,7 @@ PALETTE: Final = np.array(
     dtype=np.uint8,
 )
 
-_STATE_VERSION = 3
+_STATE_VERSION = 4
 _RTC_FOOTER_SIZE = 48  # de-facto standard (VBA/BGB) layout: 10 x u32 + u64 unix time
 
 # Register values after the DMG boot ROM has finished.
@@ -112,7 +114,8 @@ class GameBoy:
         self.ram: NDArray[np.uint8] = np.zeros(cart.ram_size, dtype=np.uint8)
         self.mem: NDArray[np.uint8] = np.zeros(MEM_SIZE, dtype=np.uint8)
         self.s: NDArray[np.int64] = np.zeros(STATE_SIZE, dtype=np.int64)
-        self.fb: NDArray[np.uint8] = np.zeros(SCREEN_W * SCREEN_H, dtype=np.uint8)
+        # The framebuffer is a view into the main memory block (see ``state.FB_BASE``).
+        self.fb: NDArray[np.uint8] = self.mem[FB_BASE : FB_BASE + FB_SIZE]
         # Handles are created once: the arrays are never reallocated, only
         # modified in place, so the addresses stay valid for the object's life.
         self._h = (
@@ -120,7 +123,6 @@ class GameBoy:
             handle(self.rom),
             handle(self.ram),
             handle(self.s),
-            handle(self.fb),
             self.rom.size,
             self.ram.size,
         )
@@ -313,7 +315,6 @@ class GameBoy:
             mem=self.mem,
             ram=self.ram,
             s=self.s,
-            fb=self.fb,
         )
         return buf.getvalue()
 
@@ -322,24 +323,18 @@ class GameBoy:
             with np.load(io.BytesIO(blob), allow_pickle=False) as npz:
                 version = int(npz["version"])
                 sha = bytes(npz["rom_sha"]).decode()
-                mem, ram, s, fb = npz["mem"], npz["ram"], npz["s"], npz["fb"]
+                mem, ram, s = npz["mem"], npz["ram"], npz["s"]
         except Exception as exc:  # untrusted blob: any parse failure is a StateError
             raise StateError(f"unreadable save state: {exc}") from exc
         if version != _STATE_VERSION:
             raise StateError(f"unsupported save-state version {version}")
         if sha != self._rom_sha:
             raise StateError("save state belongs to a different ROM")
-        if (
-            mem.shape != self.mem.shape
-            or ram.shape != self.ram.shape
-            or s.shape != self.s.shape
-            or fb.shape != self.fb.shape
-        ):
+        if mem.shape != self.mem.shape or ram.shape != self.ram.shape or s.shape != self.s.shape:
             raise StateError("save state has unexpected array sizes")
         self.mem[:] = mem
         self.ram[:] = ram
         self.s[:] = s
-        self.fb[:] = fb
         self._audio_read = int(self.s[APU_WRITE])
 
 

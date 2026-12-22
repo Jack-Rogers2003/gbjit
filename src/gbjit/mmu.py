@@ -10,7 +10,7 @@ arithmetic.
 from __future__ import annotations
 
 from ._jit import i64, jit, jit_inline
-from .apu import apu_read, apu_sync, apu_write
+from .apu import apu_read, apu_write, wave_ram_write
 from .ppu import lcd_off, lcd_on, update_stat
 from .rtc import rtc_latch, rtc_read, rtc_write
 from .state import (
@@ -32,7 +32,7 @@ from .state import (
     SERIAL_CAP,
     SERIAL_LEN,
 )
-from .timer import div_reset
+from .timer import div_reset, tima_write
 
 
 @jit
@@ -169,6 +169,8 @@ def io_write(m, rom, ram, s, a, v):
             m[a] = (v & 0x81) | 0x7E
     elif a == 0xFF04:
         div_reset(m, s)
+    elif a == 0xFF05:
+        tima_write(m, s, v)
     elif a == 0xFF07:
         m[a] = v | 0xF8
     elif a == 0xFF0F:
@@ -193,8 +195,7 @@ def io_write(m, rom, ram, s, a, v):
     elif 0xFF10 <= a <= 0xFF26:
         apu_write(m, s, a, v)
     elif 0xFF30 <= a <= 0xFF3F:
-        apu_sync(m, s)
-        m[a] = v
+        wave_ram_write(m, s, a, v)
     elif a == 0xFF46:
         m[a] = v
         src = v << 8

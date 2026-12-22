@@ -103,6 +103,11 @@ APU_ACC_N = 92  # cycles integrated into the current sample
 W_ON, W_TIMER, W_POS, W_LEN = range(4)
 N_ON, N_TIMER, N_VOL, N_ENV, N_LEN, N_LFSR = range(6)
 
+# --- per-instruction bus timing ----------------------------------------------
+TIMA_DELAY = 95  # cycles until a pending TIMA reload/interrupt (0 = none)
+ELAPSED = 93  # T-cycles consumed so far by the instruction being executed
+SYNCED = 94  # how many of those the timer / PPU / APU have already been given
+
 STATE_SIZE = 96
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
@@ -123,7 +128,9 @@ CLAIM = 0x11100  # per-scanline "pixel already claimed by a sprite"
 SPR_LIST = 0x11200  # up to 10 OAM indices selected for the current line
 AUDIO_BASE = 0x11300  # ring buffer of int16 stereo frames (little-endian)
 AUDIO_CAP = 4096  # frames (about 93 ms)
-MEM_SIZE = AUDIO_BASE + AUDIO_CAP * 4
+FB_BASE = AUDIO_BASE + AUDIO_CAP * 4  # 160x144 shade indices, row-major
+FB_SIZE = 160 * 144
+MEM_SIZE = FB_BASE + FB_SIZE
 
 # --- screen -------------------------------------------------------------------
 SCREEN_W = 160

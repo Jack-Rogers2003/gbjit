@@ -17,13 +17,13 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 
 ## Highlights
 
-- **Correct.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching) and `instr_timing`, and renders `dmg-acid2` with **zero differing pixels** against the published reference.
-- **Fast.** Roughly **26-37x faster than the same source run as plain Python**, and 12-16x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
-- **Sound.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes 9 of the 12 Blargg `dmg_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
+- **Correct, down to the cycle.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching), `instr_timing`, **`mem_timing` and `mem_timing-2`** (every memory access lands on its exact machine cycle), and renders `dmg-acid2` with **zero differing pixels** against the published reference.
+- **Fast.** Roughly **28-36x faster than the same source run as plain Python**, and 14-17x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
+- **Sound.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes 11 of the 12 Blargg `dmg_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
 - A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
 - **Containerised with the JIT pre-warmed**, so the first request does not wait for compilation.
-- **~185 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
+- **~210 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
 
@@ -186,7 +186,8 @@ flowchart LR
 | `apu.py` | Sound: pulse, wave and noise channels, frame sequencer, mixing, sample ring buffer |
 | `audio.py` | Recording audio from a running machine, WAV encoding |
 | `ppu.py` | Mode timing, STAT/VBlank interrupts, background, window and sprite rendering |
-| `timer.py` | DIV/TIMA with falling-edge semantics |
+| `timer.py` | DIV/TIMA with falling-edge semantics and the 4-cycle overflow delay |
+| `timing.py` | Per-memory-access timing: when peripherals are brought up to date inside an instruction |
 | `core.py` | The frame loops. The only functions Python calls in the hot path |
 | `_views.py` | Zero-overhead array views (see below) |
 | `emulator.py` | `GameBoy`: Python-facing wrapper, save states, input, palette |
@@ -201,10 +202,10 @@ Measured with `uv run python benchmarks/bench.py` on a **single shared cloud vCP
 
 | Workload | Pure Python | Compiled | Speed-up | Compiled vs. real hardware |
 |---|---:|---:|---:|---:|
-| Synthetic ALU/memory loop, LCD on | 28 fps | 737 fps | **26x** | 12x real-time |
-| Blargg `cpu_instrs` (real ROM) | 24 fps | 895 fps | **37x** | 15x real-time |
+| Synthetic ALU/memory loop, LCD on | 23 fps | 835 fps | **36x** | 14x real-time |
+| Blargg `cpu_instrs` (real ROM) | 38 fps | 1,041 fps | **28x** | 17x real-time |
 
-A Game Boy runs at 59.7 fps, so anything above 1x is full speed. Run-to-run variance on a shared machine is around 30%. Cold start (compile) is 20-30 s; with the on-disk cache it is under a second.
+A Game Boy runs at 59.7 fps, so anything above 1x is full speed. Run-to-run variance on a shared machine is around 30%. Cold start (compile) is about 30 s; with the on-disk cache it is under a second.
 
 Reproduce: `uv run python benchmarks/bench.py [--rom game.gb] [--threads 4]`.
 
@@ -243,13 +244,16 @@ The MBC3 clock runs on *emulated* time (4,194,304 cycles per second) and is eval
 **11. Audio is lazy, anti-aliased and integer-only.**
 The sound unit adds each instruction's cycles to a counter and does real work only about once per output sample, or just before a game touches an audio register, so register reads and writes still see the right moment. Each channel's level is *integrated* over every cycle of an output sample (a box filter) rather than point-sampled, so high pitches do not alias into noise. Samples go through a DC-blocking filter into a ring buffer that lives inside the main memory array, with no allocation and no floating point in the loop. Python drains the buffer once per frame. In the player, the next frame is only run once the previous frame's audio has started playing, so audio paces emulation instead of drifting against a wall clock.
 
-**12. Parallel by construction.**
+**12. Memory accesses land on their exact cycle, at almost no cost.**
+Each CPU read or write takes one machine cycle, and the timer, PPU and APU run in between. Advancing them after every access would be slow, so the CPU only *counts* cycles (one add per access) and brings the peripherals up to date lazily: just before an access to the I/O range, where the exact cycle can be observed, and once more at the end of the instruction. Everything else, which is nearly every access, never pays for it. The result is exact (`mem_timing` and `mem_timing-2` pass) and costs roughly 15-20% in speed, after inlining the per-instruction wrappers recovered most of an initial 30% loss.
+
+**13. Parallel by construction.**
 `nogil=True` on every compiled function means emulator sessions on different threads can run concurrently. (`benchmarks/bench.py --threads N` measures the scaling on a multi-core machine.)
 
-**13. The same code is also an interpreter.**
+**14. The same code is also an interpreter.**
 With `NUMBA_DISABLE_JIT=1` the core runs as plain Python, which gives an honest baseline for benchmarks and a core you can step through in a debugger (there is a VS Code launch configuration for it). A test asserts that the compiled and interpreted runs produce identical output, which also guards against numba integer-typing surprises.
 
-**14. Two numba traps, designed out.**
+**15. Two numba traps, designed out.**
 First, `int(x)` on a numba byte is a no-op, and mixing unsigned bytes with signed ints can silently promote to float64. All byte reads go through an explicit `i64()` conversion (a real int64 when compiled, a plain `int` when interpreted). Second, numba only invalidates a cached function when its *own* file changes, so a stale kernel can survive an edit to a file it calls into (this really happened during development). The cache directory is therefore named after a hash of the package source.
 
 ### Optimisation log
@@ -268,8 +272,8 @@ Each step measured on the same ROM (`09-op r,r`) on the same machine; the machin
 
 Targets the original DMG Game Boy. Honest scope:
 
-- **Timing is instruction-granular, not M-cycle-granular.** Each instruction's total cycle count is exact (verified by `instr_timing`), but memory accesses within an instruction are not individually timed, so tests like `mem_timing` are expected to fail.
-- **Audio is accurate for normal use, not to the cycle.** It passes the register, length-counter, trigger, sweep, power and register-after-power `dmg_sound` tests (9 of 12). The three that fail (`09`, `10`, `12`) probe wave-RAM access *while the wave channel is playing*, which needs per-memory-access timing. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
+- **Timing is exact per memory access, not per clock tick.** Accesses happen at the start of their machine cycle, which is what the `mem_timing` ROMs measure. Sub-cycle effects (such as exactly when within a cycle the PPU latches a register) are not modelled, and `interrupt_time`, which probes HALT and interrupt-dispatch timing in finer detail, does not pass.
+- **Audio is accurate for normal use, not to the cycle.** It passes the register, length-counter, trigger, sweep, power, register-after-power and wave-RAM-while-playing `dmg_sound` tests (11 of 12). The one that fails (`10`) probes the original hardware's wave-RAM corruption when the channel is retriggered mid-fetch, which is not modelled; the wave-RAM access timings were calibrated against the test ROMs rather than derived from hardware documentation. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
 - **PPU mode 3 has a fixed 172-cycle length**, and VRAM/OAM access is never blocked; a few demos that depend on mid-line effects will differ.
 - **OAM DMA is instantaneous.**
 - **MBC1, MBC3 (including the real-time clock) and MBC5 are supported.** MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
@@ -278,7 +282,7 @@ Targets the original DMG Game Boy. Honest scope:
 ## Testing
 
 ```bash
-uv run pytest            # ~185 tests, about 10 s once compiled
+uv run pytest            # ~210 tests, about 10 s once compiled
 uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
 ```
 
@@ -291,7 +295,8 @@ uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_r
 | Real-time clock | Latching, field rollover, sticky day carry, halt, register writes, save-state and `.sav` round trips, offline catch-up |
 | Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
 | Service | Storage lifecycle and cascades, every API route, error codes, limits |
-| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, nine of the twelve `dmg_sound` ROMs, `dmg-acid2` screen hash |
+| Access timing | Every memory read and write observed at its exact cycle through the DIV counter; TIMA overflow delay and its cancellation; an invariant over all 512 opcodes that per-access cycles never exceed the reported total |
+| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `mem_timing`, `mem_timing-2`, eleven of the twelve `dmg_sound` ROMs, `dmg-acid2` screen hash |
 | Equivalence | Compiled core vs. pure-Python interpretation of the same source |
 
 Test ROMs are downloaded by a script and never committed.
@@ -336,7 +341,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-M-cycle-accurate memory timing (which would also unlock the last three sound ROMs), a pixel-FIFO PPU, Game Boy Color support, WebSocket streaming of frames from sessions.
+A pixel-FIFO PPU (mid-line effects, VRAM/OAM access blocking), Game Boy Color support, the DMG wave-RAM retrigger corruption and finer HALT/interrupt timing (`dmg_sound` 10, `interrupt_time`), and WebSocket streaming of frames from sessions.
 
 ## Legal
 

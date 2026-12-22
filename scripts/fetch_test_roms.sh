@@ -39,4 +39,16 @@ for rom in 01-registers 02-len%20ctr 03-trigger 04-sweep 05-sweep%20details \
     curl -fsSL "$BASE/dmg_sound/rom_singles/$rom.gb" -o "$out"
   fi
 done
+# Memory-access timing ROMs (mem_timing reports over serial, mem_timing-2 on screen).
+mkdir -p "$DEST/timing"
+for path in mem_timing/individual/01-read_timing.gb mem_timing/individual/02-write_timing.gb \
+  mem_timing/individual/03-modify_timing.gb mem_timing/mem_timing.gb \
+  mem_timing-2/rom_singles/01-read_timing.gb mem_timing-2/rom_singles/02-write_timing.gb \
+  mem_timing-2/rom_singles/03-modify_timing.gb; do
+  out="$DEST/timing/$(echo "$path" | sed 's#/#_#g')"
+  if [[ ! -s "$out" ]]; then
+    echo "fetching $path"
+    curl -fsSL "$BASE/$path" -o "$out"
+  fi
+done
 echo "done: $(ls "$DEST" | wc -l) ROMs in $DEST"
