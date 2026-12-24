@@ -19,9 +19,10 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 
 - **Correct, down to the cycle.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching), `instr_timing`, **`mem_timing` and `mem_timing-2`** (every memory access lands on its exact machine cycle), and renders `dmg-acid2` with **zero differing pixels** against the published reference.
 - **Fast.** Roughly **28-36x faster than the same source run as plain Python**, and 14-17x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
-- **Sound.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes 11 of the 12 Blargg `dmg_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
+- **Sound.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes all 12 Blargg `dmg_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
 - A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
+- **CI that proves things.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.10-3.12 test matrix, hardware test ROMs, and a container build with a live smoke test.
 - **Containerised with the JIT pre-warmed**, so the first request does not wait for compilation.
 - **~210 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
@@ -273,7 +274,7 @@ Each step measured on the same ROM (`09-op r,r`) on the same machine; the machin
 Targets the original DMG Game Boy. Honest scope:
 
 - **Timing is exact per memory access, not per clock tick.** Accesses happen at the start of their machine cycle, which is what the `mem_timing` ROMs measure. Sub-cycle effects (such as exactly when within a cycle the PPU latches a register) are not modelled, and `interrupt_time`, which probes HALT and interrupt-dispatch timing in finer detail, does not pass.
-- **Audio is accurate for normal use, not to the cycle.** It passes the register, length-counter, trigger, sweep, power, register-after-power and wave-RAM-while-playing `dmg_sound` tests (11 of 12). The one that fails (`10`) probes the original hardware's wave-RAM corruption when the channel is retriggered mid-fetch, which is not modelled; the wave-RAM access timings were calibrated against the test ROMs rather than derived from hardware documentation. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
+- **Audio is accurate for normal use, not to the cycle.** It passes all twelve `dmg_sound` ROMs, including wave-RAM access while the channel plays and the original hardware's wave-RAM corruption on retrigger. The wave-RAM access windows were calibrated against those test ROMs rather than derived from hardware documentation, so they are correct for what the ROMs measure and less certain beyond it. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
 - **PPU mode 3 has a fixed 172-cycle length**, and VRAM/OAM access is never blocked; a few demos that depend on mid-line effects will differ.
 - **OAM DMA is instantaneous.**
 - **MBC1, MBC3 (including the real-time clock) and MBC5 are supported.** MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
@@ -296,7 +297,7 @@ uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_r
 | Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
 | Service | Storage lifecycle and cascades, every API route, error codes, limits |
 | Access timing | Every memory read and write observed at its exact cycle through the DIV counter; TIMA overflow delay and its cancellation; an invariant over all 512 opcodes that per-access cycles never exceed the reported total |
-| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `mem_timing`, `mem_timing-2`, eleven of the twelve `dmg_sound` ROMs, `dmg-acid2` screen hash |
+| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `mem_timing`, `mem_timing-2`, all twelve `dmg_sound` ROMs, `dmg-acid2` screen hash |
 | Equivalence | Compiled core vs. pure-Python interpretation of the same source |
 
 Test ROMs are downloaded by a script and never committed.
@@ -341,7 +342,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-A pixel-FIFO PPU (mid-line effects, VRAM/OAM access blocking), Game Boy Color support, the DMG wave-RAM retrigger corruption and finer HALT/interrupt timing (`dmg_sound` 10, `interrupt_time`), and WebSocket streaming of frames from sessions.
+A pixel-FIFO PPU (mid-line effects, VRAM/OAM access blocking), Game Boy Color support, finer HALT/interrupt-dispatch timing (`interrupt_time`), and WebSocket streaming of frames from sessions.
 
 ## Legal
 

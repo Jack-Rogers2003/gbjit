@@ -367,6 +367,26 @@ def apu_step(m, s, cycles):
 # ------------------------------------------------------------ register access
 WAVE_WINDOW = 2  # CPU access works when the channel's next fetch is this close
 WAVE_TRIGGER_DELAY = 7  # extra cycles before the first fetch after a trigger (DMG)
+WAVE_CORRUPT_WINDOW = 2  # a retrigger this soon after a fetch corrupts wave RAM (DMG)
+
+
+@jit
+def _wave_period(m):
+    return (2048 - (i64(m[0xFF1D]) | ((i64(m[0xFF1E]) & 7) << 8))) * 2
+
+
+@jit
+def _wave_corrupt(m, s):
+    """Retriggering channel 3 right around a sample fetch corrupts wave RAM on
+    the original hardware: the 4-byte block being read overwrites the first
+    bytes (just the first byte when the position is in the first block)."""
+    offset = ((int(s[CH3 + W_POS]) + 1) >> 1) & 0xF
+    if offset < 4:
+        m[0xFF30] = m[0xFF30 + offset]
+    else:
+        base = offset & ~3
+        for i in range(4):
+            m[0xFF30 + i] = m[0xFF30 + base + i]
 
 
 @jit
@@ -526,6 +546,9 @@ def apu_write(m, s, a, v):
         was = (i64(m[a]) & 0x40) != 0
         m[a] = v & 0x47
         if _length_write(s, CH3 + W_ON, CH3 + W_LEN, 256, was, v):
+            since_fetch = _wave_period(m) - int(s[CH3 + W_TIMER])
+            if s[CH3 + W_ON] and 0 <= since_fetch < WAVE_CORRUPT_WINDOW:
+                _wave_corrupt(m, s)
             s[CH3 + W_ON] = 1 if (i64(m[0xFF1A]) & 0x80) else 0
             freq = i64(m[0xFF1D]) | ((i64(m[0xFF1E]) & 7) << 8)
             s[CH3 + W_TIMER] = (2048 - freq) * 2 + WAVE_TRIGGER_DELAY
