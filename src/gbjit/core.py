@@ -14,7 +14,7 @@ from __future__ import annotations
 from ._jit import jit
 from ._views import i64_view, u8_view
 from .cpu import cpu_step
-from .state import CYCLES, CYCLES_PER_FRAME, FRAME_READY, MEM_SIZE, STATE_SIZE
+from .state import CYCLES, CYCLES_PER_FRAME, FRAME_READY, MEM_SIZE, SPEED, STATE_SIZE
 
 
 @jit
@@ -28,7 +28,7 @@ def step(m, rom, ram, s):
 @jit
 def _run_frame(m, rom, ram, s):
     s[FRAME_READY] = 0
-    budget = CYCLES_PER_FRAME + 456
+    budget = (CYCLES_PER_FRAME + 456) << int(s[SPEED])
     done = 0
     while s[FRAME_READY] == 0 and done < budget:
         done += step(m, rom, ram, s)

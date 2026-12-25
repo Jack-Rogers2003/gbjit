@@ -51,4 +51,9 @@ for path in mem_timing/individual/01-read_timing.gb mem_timing/individual/02-wri
     curl -fsSL "$BASE/$path" -o "$out"
   fi
 done
+# interrupt_time is CGB-only: it checks interrupt dispatch time at both CPU speeds.
+if [[ ! -s "$DEST/timing/interrupt_time.gb" ]]; then
+  echo "fetching interrupt_time"
+  curl -fsSL "$BASE/interrupt_time/interrupt_time.gb" -o "$DEST/timing/interrupt_time.gb"
+fi
 echo "done: $(ls "$DEST" | wc -l) ROMs in $DEST"

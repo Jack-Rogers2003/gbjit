@@ -13,6 +13,7 @@ def build_rom(
     rom_banks: int = 2,
     ram_code: int = 0x00,
     title: str = "TEST",
+    cgb_only: bool = False,
     extra: dict[int, bytes] | None = None,
 ) -> bytes:
     """Create a ROM with a valid header and ``code`` placed at ``entry``.
@@ -29,6 +30,8 @@ def build_rom(
         rom[entry : entry + len(code)] = code
     t = title.encode("ascii")[:15]
     rom[0x134 : 0x134 + len(t)] = t
+    if cgb_only:
+        rom[0x143] = 0xC0
     rom[0x147] = cart_type
     size_code = max(0, (rom_banks * 0x4000 // 0x8000).bit_length() - 1)
     rom[0x148] = size_code
