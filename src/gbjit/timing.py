@@ -19,7 +19,7 @@ from ._jit import jit, jit_inline
 from .apu import apu_step
 from .mmu import rb, wb
 from .ppu import ppu_step
-from .state import ELAPSED, SYNCED
+from .state import ELAPSED, SPEED, SYNCED
 from .timer import timer_step
 
 
@@ -28,8 +28,9 @@ def deliver(m, s, cycles):
     """Advance every peripheral by ``cycles`` T-cycles."""
     if cycles > 0:
         timer_step(m, s, cycles)
-        ppu_step(m, s, cycles)
-        apu_step(m, s, cycles)
+        slow = cycles >> int(s[SPEED])  # in double speed the PPU and APU run at half the CPU rate
+        ppu_step(m, s, slow)
+        apu_step(m, s, slow)
 
 
 @jit

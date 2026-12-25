@@ -120,3 +120,14 @@ def test_mem_timing_2(name):
     gb = GameBoy(_timing_rom(f"mem_timing-2_rom_singles_{name}"))
     gb.run_frames(1800)
     assert gb.screen_hash() == MEM_TIMING2_SCREENS[name]
+
+
+@pytest.mark.blargg
+def test_interrupt_time():
+    """CGB-only ROM: interrupt dispatch takes 13 cycles at normal and double speed.
+    Reports on screen only; this is the hash of its "Passed" screen."""
+    from gbjit import GameBoy
+
+    gb = GameBoy(_timing_rom("interrupt_time"))
+    gb.run_frames(1500)
+    assert gb.screen_hash() == "6f81b7f4a06e9985cfccd6a4ea58a6ed2096c4e8f057c942f87f822fb9114a04"

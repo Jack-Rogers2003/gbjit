@@ -14,6 +14,7 @@ from .apu import apu_read, apu_write, wave_ram_write
 from .ppu import lcd_off, lcd_on, update_stat
 from .rtc import rtc_latch, rtc_read, rtc_write
 from .state import (
+    CGB,
     DIV_COUNTER,
     JOY,
     MBC_B1,
@@ -31,6 +32,8 @@ from .state import (
     SERIAL_BASE,
     SERIAL_CAP,
     SERIAL_LEN,
+    SPEED,
+    SPEED_ARMED,
 )
 from .timer import div_reset, tima_write
 
@@ -120,6 +123,10 @@ def io_read(m, s, a):
         return 0xC0 | sel | (low & 0x0F)
     if a == 0xFF04:
         return (int(s[DIV_COUNTER]) >> 8) & 0xFF
+    if a == 0xFF4D:
+        if s[CGB]:
+            return 0x7E | (int(s[SPEED]) << 7) | int(s[SPEED_ARMED])
+        return 0xFF
     if 0xFF10 <= a < 0xFF40:
         return apu_read(m, s, a)
     if a == 0xFF0F:
@@ -169,6 +176,9 @@ def io_write(m, rom, ram, s, a, v):
             m[a] = (v & 0x81) | 0x7E
     elif a == 0xFF04:
         div_reset(m, s)
+    elif a == 0xFF4D:
+        if s[CGB]:
+            s[SPEED_ARMED] = v & 1
     elif a == 0xFF05:
         tima_write(m, s, v)
     elif a == 0xFF07:

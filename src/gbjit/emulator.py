@@ -25,6 +25,7 @@ from .state import (
     AUDIO_BASE,
     AUDIO_CAP,
     BUTTONS,
+    CGB,
     CYCLES,
     DIV_COUNTER,
     FB_BASE,
@@ -77,7 +78,7 @@ PALETTE: Final = np.array(
     dtype=np.uint8,
 )
 
-_STATE_VERSION = 4
+_STATE_VERSION = 5
 _RTC_FOOTER_SIZE = 48  # de-facto standard (VBA/BGB) layout: 10 x u32 + u64 unix time
 
 # Register values after the DMG boot ROM has finished.
@@ -148,6 +149,11 @@ class GameBoy:
         s[RTC_PRESENT] = 1 if cart.has_rtc else 0
         s[RTC_LATCH_PREV] = 0xFF  # a lone 0x01 write must not latch
         s[RAM_ENABLE] = 1 if cart.mbc == 0 else 0
+        if cart.cgb_only:
+            # CGB-only cartridges get a CGB's identity at boot and its double-speed mode.
+            s[CGB] = 1
+            s[R_A], s[R_F], s[R_B], s[R_C] = 0x11, 0x80, 0x00, 0x00
+            s[R_D], s[R_E], s[R_H], s[R_L] = 0xFF, 0x56, 0x00, 0x0D
         mbc_update(s)
         s[APU_POWER] = 1
         self._audio_read = 0

@@ -108,7 +108,12 @@ TIMA_DELAY = 95  # cycles until a pending TIMA reload/interrupt (0 = none)
 ELAPSED = 93  # T-cycles consumed so far by the instruction being executed
 SYNCED = 94  # how many of those the timer / PPU / APU have already been given
 
-STATE_SIZE = 96
+# --- Game Boy Color: double-speed mode ----------------------------------------
+CGB = 96  # 1 when the cartridge is CGB-only and the machine identifies as a CGB
+SPEED = 97  # 0 = normal speed, 1 = double speed (CPU and timer run 2x; PPU/APU do not)
+SPEED_ARMED = 98  # KEY1 bit 0: a speed switch is armed and happens on STOP
+
+STATE_SIZE = 104
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
 AUDIO_RATE = 44100

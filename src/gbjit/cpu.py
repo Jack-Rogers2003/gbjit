@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from ._jit import i64, jit, jit_inline
 from .state import (
+    CGB,
+    DIV_COUNTER,
     HALT_BUG,
     HALTED,
     IME,
@@ -23,6 +25,8 @@ from .state import (
     R_A,
     R_F,
     SP,
+    SPEED,
+    SPEED_ARMED,
 )
 from .timing import cread, cwrite, finish, tick
 
@@ -318,6 +322,11 @@ def cpu_exec(m, rom, ram, s):
                 return 20
             if y == 2:  # STOP (the padding byte is skipped, not fetched)
                 s[PC] = (int(s[PC]) + 1) & 0xFFFF
+                if s[CGB] and s[SPEED_ARMED]:  # CGB speed switch
+                    s[SPEED] = 1 - int(s[SPEED])
+                    s[SPEED_ARMED] = 0
+                    s[DIV_COUNTER] = 0
+                    return 8200  # the switch stalls the CPU for 2050 machine cycles
                 return 4
             e = _fetch8(m, rom, ram, s)
             if y == 3 or _cond(s, y - 4):  # JR / JR cc
