@@ -56,4 +56,13 @@ if [[ ! -s "$DEST/timing/interrupt_time.gb" ]]; then
   echo "fetching interrupt_time"
   curl -fsSL "$BASE/interrupt_time/interrupt_time.gb" -o "$DEST/timing/interrupt_time.gb"
 fi
+# Mooneye PPU tests come from the community bundle (3.7 MB); only the PPU ROMs are kept.
+mkdir -p "$DEST/mooneye/ppu"
+if ! ls "$DEST/mooneye/ppu"/*.gb >/dev/null 2>&1; then
+  echo "fetching Mooneye PPU ROMs"
+  zip_tmp="$(mktemp)"
+  curl -fsSL "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip" -o "$zip_tmp"
+  unzip -j -o -q "$zip_tmp" 'mooneye-test-suite/acceptance/ppu/*.gb' -d "$DEST/mooneye/ppu"
+  rm -f "$zip_tmp"
+fi
 echo "done: $(ls "$DEST" | wc -l) ROMs in $DEST"

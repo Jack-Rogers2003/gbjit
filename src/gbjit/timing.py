@@ -18,7 +18,13 @@ from __future__ import annotations
 from ._jit import jit, jit_inline
 from .apu import apu_step
 from .mmu import rb, wb
-from .ppu import ppu_step
+from .ppu import (
+    oam_read_blocked,
+    oam_write_blocked,
+    ppu_step,
+    vram_read_blocked,
+    vram_write_blocked,
+)
 from .state import ELAPSED, SPEED, SYNCED
 from .timer import timer_step
 
@@ -45,9 +51,18 @@ def sync_now(m, s):
 @jit_inline
 def cread(m, rom, ram, s, a):
     """CPU read: one machine cycle."""
-    if 0xFF00 <= a < 0xFF80:
-        sync_now(m, s)
-    v = rb(m, rom, ram, s, a)
+    blocked = False
+    if a >= 0x8000:
+        if a < 0xA000:
+            sync_now(m, s)
+            blocked = vram_read_blocked(m, s)
+        elif a >= 0xFE00:
+            if a < 0xFEA0:
+                sync_now(m, s)
+                blocked = oam_read_blocked(m, s)
+            elif a < 0xFF80:
+                sync_now(m, s)
+    v = 0xFF if blocked else rb(m, rom, ram, s, a)
     s[ELAPSED] += 4
     return v
 
@@ -55,9 +70,19 @@ def cread(m, rom, ram, s, a):
 @jit_inline
 def cwrite(m, rom, ram, s, a, v):
     """CPU write: one machine cycle."""
-    if 0xFF00 <= a < 0xFF80:
-        sync_now(m, s)
-    wb(m, rom, ram, s, a, v)
+    blocked = False
+    if a >= 0x8000:
+        if a < 0xA000:
+            sync_now(m, s)
+            blocked = vram_write_blocked(m, s)
+        elif a >= 0xFE00:
+            if a < 0xFEA0:
+                sync_now(m, s)
+                blocked = oam_write_blocked(m, s)
+            elif a < 0xFF80:
+                sync_now(m, s)
+    if not blocked:
+        wb(m, rom, ram, s, a, v)
     s[ELAPSED] += 4
 
 

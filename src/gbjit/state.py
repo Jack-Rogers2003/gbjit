@@ -113,6 +113,11 @@ CGB = 96  # 1 when the cartridge is CGB-only and the machine identifies as a CGB
 SPEED = 97  # 0 = normal speed, 1 = double speed (CPU and timer run 2x; PPU/APU do not)
 SPEED_ARMED = 98  # KEY1 bit 0: a speed switch is armed and happens on STOP
 
+PPU_PHASE = 100  # which stretch of the 456-dot line the PPU is in (see ppu.py)
+PPU_NSPR = 102  # sprites selected for the current line (listed in SPR_LIST)
+PPU_M3LEN = 101  # length of the drawing phase of the current line
+PPU_VBLANK_M2 = 99  # set for the instant VBlank starts: STAT's mode-2 source also fires at line 144
+
 STATE_SIZE = 104
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
