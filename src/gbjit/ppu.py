@@ -20,14 +20,55 @@ from .state import (
     FRAMES,
     LINE_BG,
     PPU_CLOCK,
+    PPU_M3LEN,
     PPU_MODE,
     PPU_NEXT,
+    PPU_NSPR,
+    PPU_PHASE,
+    PPU_VBLANK_M2,
     SPR_LIST,
     STAT_LINE,
     WIN_LINE,
 )
 
 NEVER = 1 << 40  # sentinel: LCD off, the PPU never needs attention
+
+
+# Edge positions are measured in dots from the start of the line and were
+# calibrated against the Mooneye PPU test ROMs: mode 3 lasts 172 dots plus
+# scroll and sprite penalties, and LY changes at dot 452.
+M3_BASE = 172
+LY_CHANGE_DOT = 452
+SPRITE_PENALTY_OFFSET = 3  # fixed fudge on the summed sprite penalties (calibrated)
+
+# The line is a sequence of phases. LY changes a few dots *before* the line
+# ends, which is why the end of every line is a phase of its own.
+P_OAM = 0  # mode 2, 80 dots
+P_DRAW = 1  # mode 3, 172+ dots
+P_HBLANK = 2  # mode 0, until four dots before the end of the line
+P_HBLANK_B = 3  # mode 0, last four dots: LY already shows the next line
+P_VBLANK = 4  # mode 1
+P_VBLANK_B = 5
+P_PRELUDE = 6  # first line after LCD on: mode 0 where mode 2 would be
+
+
+@jit
+def phase_length(s):
+    phase = int(s[PPU_PHASE])
+    if phase in (P_OAM, P_PRELUDE):
+        return 80
+    if phase == P_DRAW:
+        return int(s[PPU_M3LEN])
+    if phase == P_HBLANK:
+        return LY_CHANGE_DOT - 80 - int(s[PPU_M3LEN])
+    if phase == P_VBLANK:
+        return LY_CHANGE_DOT
+    return 456 - LY_CHANGE_DOT  # HBLANK_B, VBLANK_B
+
+
+@jit
+def ppu_set_next(s):
+    s[PPU_NEXT] = phase_length(s)
 
 
 @jit
@@ -37,7 +78,12 @@ def update_stat(m, s):
     ly = i64(m[0xFF44])
     stat = i64(m[0xFF41])
     mode = int(s[PPU_MODE])
-    coincidence = ly == i64(m[0xFF45])
+    phase = int(s[PPU_PHASE])
+    # The LY=LYC comparison restarts four dots after LY changes.
+    comparing = phase != P_HBLANK_B and phase != P_VBLANK_B
+    coincidence = comparing and ly == i64(m[0xFF45])
+    if not comparing:
+        coincidence = False
     stat = (stat & 0x78) | 0x80 | mode
     if coincidence:
         stat |= 0x04
@@ -45,6 +91,8 @@ def update_stat(m, s):
     # Which STAT sources are enabled *and* currently active?
     mode_source = (0x08, 0x10, 0x20, 0)[mode] if mode < 3 else 0
     line = (stat & mode_source) != 0 or (coincidence and (stat & 0x40) != 0)
+    if s[PPU_VBLANK_M2] and (stat & 0x20):
+        line = True  # the OAM source also fires at the first moment of line 144
     if line and not s[STAT_LINE]:
         m[0xFF0F] = i64(m[0xFF0F]) | 0x02
     s[STAT_LINE] = 1 if line else 0
@@ -55,9 +103,10 @@ def lcd_off(m, s):
     m[0xFF44] = 0
     s[PPU_CLOCK] = 0
     s[PPU_MODE] = 0
-    s[STAT_LINE] = 0
     s[WIN_LINE] = 0
-    m[0xFF41] = i64(m[0xFF41]) & 0x78 | 0x80
+    # The LY=LYC flag and the STAT interrupt line keep their state while the
+    # PPU is off: the comparison clock is not running.
+    m[0xFF41] = (i64(m[0xFF41]) & 0x7C) | 0x80
     s[PPU_NEXT] = NEVER
 
 
@@ -65,10 +114,10 @@ def lcd_off(m, s):
 def lcd_on(m, s):
     m[0xFF44] = 0
     s[PPU_CLOCK] = 0
-    s[PPU_MODE] = 2
+    s[PPU_PHASE] = P_PRELUDE  # line 0 skips OAM scan and starts in mode 0
+    s[PPU_MODE] = 0
     s[WIN_LINE] = 0
-    s[STAT_LINE] = 0
-    s[PPU_NEXT] = 80
+    ppu_set_next(s)
     update_stat(m, s)
 
 
@@ -133,23 +182,7 @@ def render_line(m, s):
     # ---- sprites ----------------------------------------------------------
     if lcdc & 0x02:
         height = 16 if (lcdc & 0x04) else 8
-        n = 0
-        for oi in range(40):
-            top = i64(m[0xFE00 + oi * 4]) - 16
-            if top <= ly < top + height:
-                m[SPR_LIST + n] = oi
-                n += 1
-                if n == 10:
-                    break
-        # insertion sort: lower X first, ties by OAM index (DMG priority)
-        for i in range(1, n):
-            v = i64(m[SPR_LIST + i])
-            kv = _sprite_key(m, v)
-            j = i - 1
-            while j >= 0 and _sprite_key(m, i64(m[SPR_LIST + j])) > kv:
-                m[SPR_LIST + j + 1] = m[SPR_LIST + j]
-                j -= 1
-            m[SPR_LIST + j + 1] = v
+        n = int(s[PPU_NSPR])  # selected and sorted when the drawing phase began
         if n > 0:
             for x in range(160):
                 m[CLAIM + x] = 0
@@ -185,51 +218,112 @@ def render_line(m, s):
 
 
 @jit
-def mode_length(mode):
-    if mode == 2:
-        return 80
-    if mode == 3:
-        return 172
-    if mode == 0:
-        return 204
-    return 456
+def _scan_sprites(m, s, ly, height):
+    """Select the (up to ten) sprites on this line in OAM order, then sort them
+    by X, ties by OAM index (DMG priority). Returns how many were selected."""
+    n = 0
+    for oi in range(40):
+        top = i64(m[0xFE00 + oi * 4]) - 16
+        if top <= ly < top + height:
+            m[SPR_LIST + n] = oi
+            n += 1
+            if n == 10:
+                break
+    for i in range(1, n):
+        v = i64(m[SPR_LIST + i])
+        kv = _sprite_key(m, v)
+        j = i - 1
+        while j >= 0 and _sprite_key(m, i64(m[SPR_LIST + j])) > kv:
+            m[SPR_LIST + j + 1] = m[SPR_LIST + j]
+            j -= 1
+        m[SPR_LIST + j + 1] = v
+    return n
+
+
+@jit
+def _sprite_penalty(m, n, scx):
+    """Extra dots the sprites add to mode 3. The first sprite on a background
+    tile waits for that tile's fetch (up to 5 dots) and every sprite costs 6;
+    sprites at X >= 168 are never fetched."""
+    total = 0
+    last_tile = -100
+    for k in range(n):
+        x = i64(m[0xFE00 + i64(m[SPR_LIST + k]) * 4 + 1])
+        if x >= 168:
+            continue
+        tile = (x - 8 + scx) >> 3
+        if tile != last_tile:
+            total += 11 - min(5, (x + scx) & 7)
+            last_tile = tile
+        else:
+            total += 6
+    return max(0, total - SPRITE_PENALTY_OFFSET) if total else 0
+
+
+@jit
+def _enter_draw(m, s):
+    """Mode 3 starts. Its length grows with the scroll position and with the
+    sprites on the line."""
+    s[PPU_PHASE] = P_DRAW
+    s[PPU_MODE] = 3
+    scx = i64(m[0xFF43])
+    length = M3_BASE + (scx & 7)
+    lcdc = i64(m[0xFF40])
+    n = 0
+    if lcdc & 0x02:
+        n = _scan_sprites(m, s, i64(m[0xFF44]), 16 if (lcdc & 0x04) else 8)
+        length += _sprite_penalty(m, n, scx)
+    s[PPU_NSPR] = n
+    s[PPU_M3LEN] = length
 
 
 @jit
 def ppu_advance(m, s):
-    """Slow path: cross one or more mode boundaries."""
+    """Slow path: cross one or more phase boundaries."""
     changed = False
+    s[PPU_VBLANK_M2] = 0
     while True:
-        mode = int(s[PPU_MODE])
+        phase = int(s[PPU_PHASE])
         clk = int(s[PPU_CLOCK])
-        need = mode_length(mode)
+        need = phase_length(s)
         if clk < need:
             break
         s[PPU_CLOCK] = clk - need
         changed = True
-        if mode == 2:
-            s[PPU_MODE] = 3
-        elif mode == 3:
-            s[PPU_MODE] = 0
+        if phase in (P_OAM, P_PRELUDE):
+            _enter_draw(m, s)
+        elif phase == P_DRAW:
             render_line(m, s)
-        elif mode == 0:
-            ly = i64(m[0xFF44]) + 1
-            m[0xFF44] = ly
-            if ly == 144:
+            s[PPU_PHASE] = P_HBLANK
+            s[PPU_MODE] = 0
+        elif phase == P_HBLANK:
+            m[0xFF44] = i64(m[0xFF44]) + 1
+            s[PPU_PHASE] = P_HBLANK_B
+        elif phase == P_HBLANK_B:
+            if i64(m[0xFF44]) == 144:
+                s[PPU_PHASE] = P_VBLANK
                 s[PPU_MODE] = 1
+                s[PPU_VBLANK_M2] = 1
                 m[0xFF0F] = i64(m[0xFF0F]) | 0x01  # VBlank interrupt
                 s[FRAME_READY] = 1
                 s[FRAMES] += 1
             else:
+                s[PPU_PHASE] = P_OAM
                 s[PPU_MODE] = 2
-        else:
+        elif phase == P_VBLANK:
             ly = i64(m[0xFF44]) + 1
             if ly > 153:
                 ly = 0
-                s[PPU_MODE] = 2
                 s[WIN_LINE] = 0
             m[0xFF44] = ly
-    s[PPU_NEXT] = mode_length(int(s[PPU_MODE]))
+            s[PPU_PHASE] = P_VBLANK_B
+        else:  # P_VBLANK_B
+            if i64(m[0xFF44]) == 0:
+                s[PPU_PHASE] = P_OAM
+                s[PPU_MODE] = 2
+            else:
+                s[PPU_PHASE] = P_VBLANK
+    ppu_set_next(s)
     if changed:
         update_stat(m, s)
 
@@ -242,3 +336,43 @@ def ppu_step(m, s, cycles):
     s[PPU_CLOCK] = clk
     if clk >= s[PPU_NEXT]:
         ppu_advance(m, s)
+
+
+@jit
+def vram_read_blocked(m, s):
+    """VRAM reads are locked while the PPU draws; the lock starts four dots
+    before STAT reports mode 3."""
+    if (i64(m[0xFF40]) & 0x80) == 0:
+        return False
+    phase = int(s[PPU_PHASE])
+    return phase == P_DRAW or (phase == P_OAM and s[PPU_CLOCK] >= 76)
+
+
+@jit
+def vram_write_blocked(m, s):
+    """VRAM writes are only locked during the drawing phase proper."""
+    return (i64(m[0xFF40]) & 0x80) != 0 and int(s[PPU_PHASE]) == P_DRAW
+
+
+@jit
+def oam_read_blocked(m, s):
+    """OAM reads are locked from the first dot of a visible line until drawing
+    ends."""
+    if (i64(m[0xFF40]) & 0x80) == 0:
+        return False
+    phase = int(s[PPU_PHASE])
+    if phase in (P_OAM, P_DRAW):
+        return True
+    return phase in (P_HBLANK_B, P_VBLANK_B) and i64(m[0xFF44]) < 144
+
+
+@jit
+def oam_write_blocked(m, s):
+    """OAM writes are locked a little differently: they pass during the last
+    four dots of line setup and in the four-dot gap between OAM scan and drawing."""
+    if (i64(m[0xFF40]) & 0x80) == 0:
+        return False
+    phase = int(s[PPU_PHASE])
+    if phase == P_DRAW:
+        return True
+    return phase == P_OAM and s[PPU_CLOCK] < 76

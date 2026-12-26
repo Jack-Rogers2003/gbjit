@@ -17,7 +17,7 @@ from .apu import apu_sync
 from .cartridge import Cartridge, CartridgeError
 from .cpu import cpu_step
 from .mmu import mbc_update, rb, wb
-from .ppu import mode_length, update_stat
+from .ppu import P_VBLANK, ppu_set_next, update_stat
 from .rtc import rtc_add_seconds, rtc_sync
 from .state import (
     APU_POWER,
@@ -38,7 +38,7 @@ from .state import (
     MEM_SIZE,
     PC,
     PPU_MODE,
-    PPU_NEXT,
+    PPU_PHASE,
     R_A,
     R_B,
     R_C,
@@ -160,7 +160,8 @@ class GameBoy:
         s[DIV_COUNTER] = 0xABCC
         s[PPU_MODE] = 1
         self.mem[0xFF44] = 153
-        s[PPU_NEXT] = mode_length(1)
+        s[PPU_PHASE] = P_VBLANK
+        ppu_set_next(s)
         update_stat(self.mem, s)
 
     # -------------------------------------------------------------- execution
