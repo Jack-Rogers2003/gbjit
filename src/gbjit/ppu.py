@@ -280,42 +280,36 @@ def _enter_draw(m, s):
 @jit
 def ppu_advance(m, s):
     """Slow path: cross one or more phase boundaries."""
+    changed = False
     s[PPU_VBLANK_M2] = 0
-
     while True:
         phase = int(s[PPU_PHASE])
         clk = int(s[PPU_CLOCK])
         need = phase_length(s)
-
         if clk < need:
             break
-
         s[PPU_CLOCK] = clk - need
-
+        changed = True
         if phase in (P_OAM, P_PRELUDE):
             _enter_draw(m, s)
-
         elif phase == P_DRAW:
             render_line(m, s)
             s[PPU_PHASE] = P_HBLANK
             s[PPU_MODE] = 0
-
         elif phase == P_HBLANK:
             m[0xFF44] = i64(m[0xFF44]) + 1
             s[PPU_PHASE] = P_HBLANK_B
-
         elif phase == P_HBLANK_B:
             if i64(m[0xFF44]) == 144:
                 s[PPU_PHASE] = P_VBLANK
                 s[PPU_MODE] = 1
                 s[PPU_VBLANK_M2] = 1
-                m[0xFF0F] = i64(m[0xFF0F]) | 0x01
+                m[0xFF0F] = i64(m[0xFF0F]) | 0x01  # VBlank interrupt
                 s[FRAME_READY] = 1
                 s[FRAMES] += 1
             else:
                 s[PPU_PHASE] = P_OAM
                 s[PPU_MODE] = 2
-
         elif phase == P_VBLANK:
             ly = i64(m[0xFF44]) + 1
             if ly > 153:
@@ -323,17 +317,15 @@ def ppu_advance(m, s):
                 s[WIN_LINE] = 0
             m[0xFF44] = ly
             s[PPU_PHASE] = P_VBLANK_B
-
         else:  # P_VBLANK_B
             if i64(m[0xFF44]) == 0:
                 s[PPU_PHASE] = P_OAM
                 s[PPU_MODE] = 2
             else:
                 s[PPU_PHASE] = P_VBLANK
-
-        update_stat(m, s)
-
     ppu_set_next(s)
+    if changed:
+        update_stat(m, s)
 
 
 @jit_inline
