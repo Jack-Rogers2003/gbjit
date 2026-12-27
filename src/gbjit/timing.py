@@ -48,7 +48,7 @@ def sync_now(m, s):
         deliver(m, s, n)
 
 
-@jit_inline
+@jit
 def cread(m, rom, ram, s, a):
     """CPU read: one machine cycle."""
     blocked = False
@@ -67,7 +67,7 @@ def cread(m, rom, ram, s, a):
     return v
 
 
-@jit_inline
+@jit
 def cwrite(m, rom, ram, s, a, v):
     """CPU write: one machine cycle."""
     blocked = False

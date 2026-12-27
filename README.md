@@ -18,13 +18,13 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 ## Highlights
 
 - **Correct, down to the cycle.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching), `instr_timing`, **`mem_timing`, `mem_timing-2` and `interrupt_time`** (every memory access lands on its exact machine cycle, and interrupt dispatch takes the right time at both CPU speeds) and **all 12 Mooneye PPU tests** (mode timing, LY/STAT edges, VRAM/OAM locking, mode 3 length), and renders `dmg-acid2` with **zero differing pixels** against the published reference.
-- **Fast.** Roughly **28-36x faster than the same source run as plain Python**, and 14-17x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
+- **Fast.** Roughly **29-41x faster than the same source run as plain Python**, and 13-14x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
 - **Sound.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes all 12 Blargg `dmg_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
 - **A real backend, not just a toy loop.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
 - **CI that proves things.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.10-3.12 test matrix, hardware test ROMs, and a container build with a live smoke test.
 - **Containerised with the JIT pre-warmed**, so the first request does not wait for compilation.
-- **~260 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
+- **~280 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
 
@@ -36,7 +36,7 @@ uv sync --all-extras          # creates .venv with exact, locked versions
 uv run gbjit --help           # or activate .venv and run gbjit directly
 ```
 
-> **First run is slow once.** numba compiles the core on first use (roughly 20-30 s) and caches the machine code on disk. Later runs start in under a second.
+> **First run is slow once.** numba compiles the core on first use (about 20-60 s depending on the machine) and caches the machine code on disk. Later runs start in under a second. While it compiles you see a spinner (in a window for `gbjit play`, on one terminal line for the other commands) instead of a frozen program, and the window keeps answering the operating system, so it is never flagged "not responding". See [Design decisions](#design-decisions) below.
 
 ### Play a game
 
@@ -203,10 +203,10 @@ Measured with `uv run python benchmarks/bench.py` on a **single shared cloud vCP
 
 | Workload | Pure Python | Compiled | Speed-up | Compiled vs. real hardware |
 |---|---:|---:|---:|---:|
-| Synthetic ALU/memory loop, LCD on | 23 fps | 835 fps | **36x** | 14x real-time |
-| Blargg `cpu_instrs` (real ROM) | 38 fps | 1,041 fps | **28x** | 17x real-time |
+| Synthetic ALU/memory loop, LCD on | 19 fps | 772 fps | **41x** | 13x real-time |
+| Blargg `cpu_instrs` (real ROM) | 30 fps | 858 fps | **29x** | 14x real-time |
 
-A Game Boy runs at 59.7 fps, so anything above 1x is full speed. Run-to-run variance on a shared machine is around 30%. Cold start (compile) is about 30 s; with the on-disk cache it is under a second.
+A Game Boy runs at 59.7 fps, so anything above 1x is full speed. Run-to-run variance on a shared machine is around 30%. Cold start (compile) is about 20-60 s; with the on-disk cache it is under a second.
 
 Reproduce: `uv run python benchmarks/bench.py [--rom game.gb] [--threads 4]`.
 
@@ -248,13 +248,16 @@ The sound unit adds each instruction's cycles to a counter and does real work on
 **12. Memory accesses land on their exact cycle, at almost no cost.**
 Each CPU read or write takes one machine cycle, and the timer, PPU and APU run in between. Advancing them after every access would be slow, so the CPU only *counts* cycles (one add per access) and brings the peripherals up to date lazily: just before an access to the I/O range, where the exact cycle can be observed, and once more at the end of the instruction. Everything else, which is nearly every access, never pays for it. The result is exact (`mem_timing` and `mem_timing-2` pass) and costs roughly 15-20% in speed, after inlining the per-instruction wrappers recovered most of an initial 30% loss.
 
-**13. Parallel by construction.**
+**13. Compile in a child process, and keep the bus accessors out of line.**
+The first run compiles for tens of seconds. A program that does nothing visible for that long looks hung, and a window that stops handling events is flagged "not responding" by the operating system. The launcher therefore compiles in a *child process* (`python -c ...`): the parent only watches it, so it can animate a spinner and answer window events, and nothing competes with the compiler for the GIL. When the child finishes the cache is warm and the parent loads it in under a second. A marker file named after the source hash records "warm", so later runs skip all of this; `gbjit.ensure_compiled(on_tick)` exposes it for library users. Separately, profiling the compile showed that inlining the CPU's bus read/write helpers at every call site (about 30 per accessor) doubled the compile time *and* made the emulator roughly 70% slower on the same machine, so they are now ordinary calls: compile dropped from about 100 s to about 40 s on a slow machine, and the emulator got faster.
+
+**14. Parallel by construction.**
 `nogil=True` on every compiled function means emulator sessions on different threads can run concurrently. (`benchmarks/bench.py --threads N` measures the scaling on a multi-core machine.)
 
-**14. The same code is also an interpreter.**
+**15. The same code is also an interpreter.**
 With `NUMBA_DISABLE_JIT=1` the core runs as plain Python, which gives an honest baseline for benchmarks and a core you can step through in a debugger (there is a VS Code launch configuration for it). A test asserts that the compiled and interpreted runs produce identical output, which also guards against numba integer-typing surprises.
 
-**15. Two numba traps, designed out.**
+**16. Two numba traps, designed out.**
 First, `int(x)` on a numba byte is a no-op, and mixing unsigned bytes with signed ints can silently promote to float64. All byte reads go through an explicit `i64()` conversion (a real int64 when compiled, a plain `int` when interpreted). Second, numba only invalidates a cached function when its *own* file changes, so a stale kernel can survive an edit to a file it calls into (this really happened during development). The cache directory is therefore named after a hash of the package source.
 
 ### Optimisation log
@@ -284,13 +287,14 @@ Targets the original DMG Game Boy. Honest scope:
 ## Testing
 
 ```bash
-uv run pytest            # ~260 tests, about 10 s once compiled
+uv run pytest            # ~280 tests, about 10 s once compiled
 uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
 ```
 
 | Layer | What it covers |
 |---|---|
 | CPU | Randomised ALU checks against a reference model for all eight operations; flags, DAA, 16-bit arithmetic, per-instruction cycle counts, EI delay, interrupt priority, HALT and the HALT bug |
+| First-run compile | Warm/cold detection keyed to the source hash, the child-process compile (progress ticks, failure reporting, abort on window close, fallback when a child cannot start), the terminal spinner (animated on a TTY, one plain line otherwise), the window spinner, and a real cold compile that must leave a warm cache |
 | PPU timing | LCD-on first line, STAT mode and LY/LYC flag edges, VRAM/OAM locking per phase for reads and writes, mode 3 length with SCX and sprites, the VBlank mode-2 STAT source, LYC flag retention while the LCD is off |
 | Timer / PPU | DIV/TIMA frequencies and overflow interrupts; tile, scroll, window, sprite priority/flip/8x16, the 10-sprites-per-line limit, STAT/LYC interrupts, LCD on/off |
 | Cartridge | Header parsing, validation, MBC1/3/5 banking, RAM enable and banking, echo RAM |

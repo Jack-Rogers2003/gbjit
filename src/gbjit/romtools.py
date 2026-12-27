@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ._cache import mark_warm
 from .emulator import GameBoy
 
 
@@ -58,6 +59,7 @@ def warmup() -> float:
     gb.run_frames(2)
     gb.press("a")
     gb.release("a")
+    mark_warm()
     return time.perf_counter() - start
 
 
