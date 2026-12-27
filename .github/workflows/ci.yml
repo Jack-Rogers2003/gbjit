@@ -41,8 +41,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .numba-cache
-          key: numba-${{ matrix.python }}-${{ hashFiles('src/gbjit/**/*.py') }}
-          restore-keys: numba-${{ matrix.python }}-
+          key: numba-${{ runner.os }}-${{ matrix.python }}-${{ hashFiles('uv.lock', 'src/gbjit/**/*.py') }}
       - run: uv sync --locked --extra service
       - name: Run tests (test ROMs are skipped here, see the next job)
         run: uv run pytest -q

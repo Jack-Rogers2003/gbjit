@@ -9,7 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
+from .cartridge import Cartridge
 from .emulator import GameBoy
+from .precompile import EXPECTED_TEXT, CompileAborted, ensure_compiled
 
 FRAME_RATE = 4194304 / 70224  # ~59.7275 Hz
 
@@ -26,17 +28,67 @@ KEYMAP = {
 }
 
 
+BACKGROUND = (224, 248, 208)
+INK = (8, 24, 32)
+
+
+def _compile_screen(pygame, window):  # type: ignore[no-untyped-def]
+    """Returns a callback that draws one frame of the compile-wait screen.
+
+    It pumps window events every call, which is what keeps the operating system
+    from deciding the application has stopped responding. Returning ``True``
+    asks the caller to stop (the window was closed).
+    """
+    import math
+
+    width, height = window.get_size()
+    big = pygame.font.Font(None, max(24, width // 18))
+    small = pygame.font.Font(None, max(18, width // 26))
+    dots = 12
+    radius = min(width, height) // 9
+
+    def draw(elapsed: float, loading: bool = False) -> bool:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return True
+        window.fill(BACKGROUND)
+        head = int(elapsed * 10) % dots
+        cx, cy = width // 2, height // 2 - radius // 2
+        for i in range(dots):
+            fade = 1 - ((head - i) % dots) / dots  # the head is dark, the tail fades out
+            angle = 2 * math.pi * i / dots - math.pi / 2
+            colour = tuple(int(b + (k - b) * fade) for b, k in zip(BACKGROUND, INK, strict=True))
+            size = max(2, int(radius / 4 * (0.5 + 0.5 * fade)))
+            centre = (cx + int(radius * math.cos(angle)), cy + int(radius * math.sin(angle)))
+            pygame.draw.circle(window, colour, centre, size)
+        if loading:
+            lines = ["Loading..."]
+        else:
+            lines = [
+                "Compiling the emulator core",
+                f"First run only, {EXPECTED_TEXT} ({int(elapsed)} s so far)",
+            ]
+        y = cy + radius + radius // 2
+        for index, text in enumerate(lines):
+            surface = (big if index == 0 else small).render(text, True, INK)
+            window.blit(surface, surface.get_rect(center=(width // 2, y)))
+            y += surface.get_height() + 6
+        pygame.display.flip()
+        return False
+
+    return draw
+
+
 def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
     try:
         import pygame
     except ImportError:
         raise SystemExit("pygame is not installed. Run: pip install 'gbjit[play]'") from None
 
-    gb = GameBoy(rom_path.read_bytes())
+    rom_bytes = rom_path.read_bytes()
+    cartridge = Cartridge.parse(rom_bytes)  # fail on a bad ROM before opening a window
     save_path = rom_path.with_suffix(".sav")
     state_path = rom_path.with_suffix(".state")
-    if gb.cartridge.has_battery and save_path.exists():
-        gb.load_ram(save_path.read_bytes())
 
     pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512, allowedchanges=0)
     pygame.init()
@@ -44,7 +96,20 @@ def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
     channel = pygame.mixer.Channel(0) if audio else None
     size = (160 * scale, 144 * scale)
     window = pygame.display.set_mode(size)
-    pygame.display.set_caption(f"gbjit - {gb.cartridge.title}")
+    pygame.display.set_caption(f"gbjit - {cartridge.title}")
+
+    # First run: compile in a child process while this window animates a spinner
+    # and keeps answering the operating system's events.
+    try:
+        ensure_compiled(_compile_screen(pygame, window))
+    except CompileAborted:
+        pygame.quit()
+        return
+    _compile_screen(pygame, window)(0.0, loading=True)
+
+    gb = GameBoy(rom_bytes)
+    if gb.cartridge.has_battery and save_path.exists():
+        gb.load_ram(save_path.read_bytes())
     surface = pygame.Surface((160, 144))
     clock = pygame.time.Clock()
     last_title = time.perf_counter()

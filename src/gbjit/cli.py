@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from .cartridge import Cartridge, CartridgeError
+from .precompile import compile_with_console_progress
 
 
 def _cmd_play(args: argparse.Namespace) -> int:
@@ -26,6 +27,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
 def _cmd_test(args: argparse.Namespace) -> int:
     from .headless import run_headless
+
+    compile_with_console_progress()
 
     failures = 0
     for path in args.roms:
@@ -48,6 +51,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
     from .audio import encode_wav, record
     from .emulator import GameBoy
 
+    compile_with_console_progress()
     gb = GameBoy(args.rom.read_bytes())
     samples = record(gb, args.frames)
     args.output.write_bytes(encode_wav(samples))
@@ -59,6 +63,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
 def _cmd_bench(args: argparse.Namespace) -> int:
     from .bench import measure
 
+    compile_with_console_progress()
     data = args.rom.read_bytes() if args.rom else None
     result = measure(data, args.frames)
     print(json.dumps(result, indent=2))
@@ -73,6 +78,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         return 2
     import os
 
+    compile_with_console_progress()  # so the first request is not the one that waits
     os.environ.setdefault("GBJIT_DATA_DIR", str(args.data_dir))
     uvicorn.run("gbjit.service.app:app_factory", factory=True, host=args.host, port=args.port)
     return 0

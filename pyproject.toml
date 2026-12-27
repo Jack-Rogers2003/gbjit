@@ -30,6 +30,7 @@ addopts = "-ra"
 filterwarnings = ["ignore:Using `httpx` with"]
 markers = [
     "blargg: runs real test ROMs from tests/roms (see scripts/fetch_test_roms.sh)",
+    "slow: compiles the emulator core from scratch (30-120 s)",
 ]
 
 [tool.ruff]
