@@ -251,8 +251,6 @@ class GameBoy:
         return PALETTE[self.shades()]
 
     def screen_hash(self) -> str:
-        if self.s[CGB]:
-            return hashlib.sha256(self.fb_rgb.tobytes()).hexdigest()
         return hashlib.sha256(self.fb.tobytes()).hexdigest()
 
     # ------------------------------------------------------------------ audio
