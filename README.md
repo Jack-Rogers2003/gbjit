@@ -162,8 +162,8 @@ flowchart LR
         direction TB
         L["run_frame loop"] --> CPU["CPU decode + execute"]
         L --> T["timer"]
-        L --> P["PPU scanline renderer"]
-        CPU <--> BUS["bus: MBC banking + I/O"]
+        L --> P["PPU pixel renderer"]
+        CPU <--> BUS["bus: MBC/CGB banking + I/O"]
         P <--> BUS
     end
     subgraph State["Flat numpy arrays"]
@@ -182,16 +182,16 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `cpu.py` | LR35902 instruction decode and execute, interrupts, HALT (incl. the HALT bug), EI delay |
-| `mmu.py` | Address decoding, MBC1/MBC3/MBC5 banking, I/O registers, OAM DMA, serial capture |
+| `mmu.py` | Address decoding, MBC1/MBC3/MBC5 banking, CGB VRAM/WRAM banking, HDMA/GDMA, I/O registers, OAM DMA, serial capture |
 | `rtc.py` | MBC3 real-time clock: latching, halt, day carry |
 | `apu.py` | Sound: pulse, wave and noise channels, frame sequencer, mixing, sample ring buffer |
 | `audio.py` | Recording audio from a running machine, WAV encoding |
-| `ppu.py` | Mode timing, STAT/VBlank interrupts, background, window and sprite rendering |
+| `ppu.py` | Mode timing, STAT/VBlank interrupts, pixel-by-pixel Mode 3 rendering, CGB palettes and attributes |
 | `timer.py` | DIV/TIMA with falling-edge semantics and the 4-cycle overflow delay |
 | `timing.py` | Per-memory-access timing: when peripherals are brought up to date inside an instruction (and the half-rate PPU/APU clock in double speed) |
 | `core.py` | The frame loops. The only functions Python calls in the hot path |
 | `_views.py` | Zero-overhead array views (see below) |
-| `emulator.py` | `GameBoy`: Python-facing wrapper, save states, input, palette |
+| `emulator.py` | `GameBoy`: Python-facing wrapper, save states, input, DMG LUT / CGB RGB output |
 | `headless.py`, `cli.py`, `display.py` | Test runner, command line, pygame front-end |
 | `service/` | REST API, SQLite/blob storage, session manager |
 
@@ -230,8 +230,8 @@ Whenever a banking register changes, `mbc_update` recomputes plain byte offsets 
 **6. Timer and PPU do almost no per-instruction work.**
 The timer is advanced lazily: after each instruction it computes how many times the selected counter bit fell using two shifts, rather than ticking every cycle. The PPU keeps a single "cycles until something happens" threshold, so the common case after an instruction is one add and one compare; the mode-transition logic only runs at line boundaries.
 
-**7. Scanline rendering with tile-row decoding and no allocation.**
-Timing and drawing are separate concerns. The PPU is a small state machine over the phases of a line (OAM scan, drawing, two flavours of HBlank, VBlank) whose lengths are computed when each phase starts, so mode 3 can grow with scroll and sprites; the pixels are then produced in one shot when the draw phase ends, decoding a tile row's two bitplanes once per eight pixels. Scratch buffers (sprite selection, priority masks) live inside the main memory array, so the render path allocates nothing. Framebuffer-to-RGB conversion happens outside the core with a four-entry lookup table.
+**7. Pixel-by-pixel Mode 3 rendering with zero allocation.**
+Timing and drawing are coordinated per dot. Outside Mode 3, the PPU jumps straight to the next phase boundary (OAM scan, HBlank, VBlank). Inside Mode 3, pixels are emitted dot-by-dot using the live PPU registers (`LCDC`, `SCX`, `SCY`, `BGP`, `OBP0`, `OBP1`, `WX`, `WY`) so mid-line raster effects work, while sprite lists and CGB palettes/VRAM banks live inside the main memory array so the render path allocates nothing. DMG frames use a four-entry lookup table outside the core, and CGB frames write 15-bit RGB directly.
 
 **8. Selective inlining, measured.**
 Small helpers on the hot path (bus read, operand access, push/pop, ALU) are inlined at the numba IR level. That trades compile time (about 8 s to about 20 s cold) for a further speed-up, and it pays off because the compile cost is cached.
@@ -274,15 +274,15 @@ Each step measured on the same ROM (`09-op r,r`) on the same machine; the machin
 
 ## Accuracy and known limitations
 
-Targets the original DMG Game Boy. Honest scope:
+Targets both the original DMG Game Boy and Game Boy Color (CGB). Honest scope:
 
 - **Timing is exact per memory access, not per clock tick.** Accesses happen at the start of their machine cycle, which is what the `mem_timing` ROMs measure. Sub-cycle effects (such as exactly when within a cycle the PPU latches a register) are not modelled.
 - **Audio is accurate for normal use, not to the cycle.** It passes all twelve `dmg_sound` ROMs, including wave-RAM access while the channel plays and the original hardware's wave-RAM corruption on retrigger. The wave-RAM access windows were calibrated against those test ROMs rather than derived from hardware documentation, so they are correct for what the ROMs measure and less certain beyond it. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
-- **The PPU is phase-accurate, not pixel-accurate.** Mode timing, the LY and LY=LYC edges, VRAM/OAM locking (reads and writes lock at slightly different dots), the first line after LCD-on, the extra mode 2 STAT interrupt at VBlank, and mode 3's growth with SCX and with sprites are all modelled, and each line is still drawn in one go when its drawing phase ends. Not modelled: mid-line register changes (no pixel FIFO), the window's 6-dot penalty, and LY=153 reading 0 early. The edge positions were calibrated against the Mooneye ROMs rather than derived from hardware documentation.
+- **The PPU is phase-accurate and renders Mode 3 pixel-by-pixel.** Mode timing, the LY and LY=LYC edges, VRAM/OAM locking (reads and writes lock at slightly different dots), the first line after LCD-on, the extra mode 2 STAT interrupt at VBlank, mode 3's growth with SCX and with sprites, and mid-line register writes (`LCDC`, `SCX`, `SCY`, `BGP`, `OBP0`, `OBP1`, `WX`, `WY`) are all modelled. Not modelled: the window's 6-dot penalty and LY=153 reading 0 early. The edge positions were calibrated against the Mooneye ROMs rather than derived from hardware documentation.
 - **Other Mooneye categories are only partly covered.** The whole PPU category passes; in the wider acceptance suite most remaining failures are exact CPU timing of call/ret/push/jump, OAM DMA timing, a few timer edge cases and boot-state variants for other hardware revisions.
 - **OAM DMA is instantaneous.**
 - **MBC1, MBC3 (including the real-time clock) and MBC5 are supported.** MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
-- **Game Boy Color: double-speed mode only.** CGB-only cartridges boot with a CGB's identity and can switch to double speed (KEY1 plus STOP), which is what `interrupt_time` needs. Colour palettes, VRAM and WRAM banking and the other CGB features are not implemented, so CGB games will not display correctly.
+- **Game Boy Color is supported.** CGB-only (`0xC0`) and CGB-enhanced (`0x80`) cartridges boot in CGB mode with double-speed switching (`KEY1` + `STOP`), VRAM banking (`VBK`), WRAM banking (`SVBK` + echo RAM), 15-bit BG/OBJ colour palettes (`BCPS`/`BCPD`, `OCPS`/`OCPD`), CGB tile/window attributes, OAM-index vs `OPRI` sprite priority, and GDMA/HBlank DMA (`HDMA1`–`HDMA5`). DMG-only cartridges run in DMG mode so existing DMG hardware tests stay bit-identical.
 
 ## Testing
 
@@ -302,7 +302,7 @@ uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_r
 | Real-time clock | Latching, field rollover, sticky day carry, halt, register writes, save-state and `.sav` round trips, offline catch-up |
 | Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
 | Service | Storage lifecycle and cascades, every API route, error codes, limits |
-| Double speed | KEY1 register, switching via STOP, CGB boot identity, frame length doubling while audio stays real-time, timer counting CPU cycles at either speed |
+| Double speed & CGB | KEY1 register, switching via STOP, CGB/CGB-enhanced boot identity, frame length doubling while audio stays real-time, timer counting CPU cycles at either speed, VRAM/WRAM banking, BG/OBJ colour palettes, tile attributes, OAM/`OPRI` priority, GDMA & HBlank DMA |
 | Access timing | Every memory read and write observed at its exact cycle through the DIV counter; TIMA overflow delay and its cancellation; an invariant over all 512 opcodes that per-access cycles never exceed the reported total |
 | Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `mem_timing`, `mem_timing-2`, `interrupt_time`, all twelve `dmg_sound` ROMs, the 12 Mooneye PPU ROMs, `dmg-acid2` screen hash |
 | Equivalence | Compiled core vs. pure-Python interpretation of the same source |
@@ -349,7 +349,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-A pixel-FIFO PPU (mid-line effects, the window penalty), the rest of Game Boy Color support (palettes, banking), exact CPU timing for call/ret/push (the Mooneye `*_timing` ROMs), OAM DMA timing, and WebSocket streaming of frames from sessions.
+The window's 6-dot penalty, exact CPU timing for call/ret/push (the Mooneye `*_timing` ROMs), OAM DMA timing, and WebSocket streaming of frames from sessions.
 
 ## Legal
 

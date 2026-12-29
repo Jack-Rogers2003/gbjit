@@ -14,13 +14,22 @@ from .apu import apu_read, apu_write, wave_ram_write
 from .ppu import lcd_off, lcd_on, update_stat
 from .rtc import rtc_latch, rtc_read, rtc_write
 from .state import (
+    BCPS,
+    BGP_PAL_BASE,
     CGB,
     DIV_COUNTER,
+    HDMA_ACTIVE,
+    HDMA_DST,
+    HDMA_PENDING,
+    HDMA_REM,
+    HDMA_SRC,
     JOY,
     MBC_B1,
     MBC_B2,
     MBC_KIND,
     MBC_MODE,
+    OBP_PAL_BASE,
+    OCPS,
     RAM_ENABLE,
     RAM_OFF,
     RAM_SIZE,
@@ -34,6 +43,10 @@ from .state import (
     SERIAL_LEN,
     SPEED,
     SPEED_ARMED,
+    SVBK,
+    VBK,
+    VRAM1_BASE,
+    WRAM_EXTRA_BASE,
 )
 from .timer import div_reset, tima_write
 
@@ -127,11 +140,46 @@ def io_read(m, s, a):
         if s[CGB]:
             return 0x7E | (int(s[SPEED]) << 7) | int(s[SPEED_ARMED])
         return 0xFF
+    if a == 0xFF4F:
+        return (0xFE | int(s[VBK])) if s[CGB] else 0xFF
+    if a == 0xFF55:
+        if s[CGB] and s[HDMA_ACTIVE]:
+            return (int(s[HDMA_REM]) - 1) & 0x7F
+        return 0xFF
+    if a == 0xFF68:
+        return (int(s[BCPS]) | 0x40) if s[CGB] else 0xFF
+    if a == 0xFF69:
+        return i64(m[BGP_PAL_BASE + (int(s[BCPS]) & 0x3F)]) if s[CGB] else 0xFF
+    if a == 0xFF6A:
+        return (int(s[OCPS]) | 0x40) if s[CGB] else 0xFF
+    if a == 0xFF6B:
+        return i64(m[OBP_PAL_BASE + (int(s[OCPS]) & 0x3F)]) if s[CGB] else 0xFF
+    if a == 0xFF6C:
+        return ((i64(m[0xFF6C]) & 1) | 0xFE) if s[CGB] else 0xFF
+    if a == 0xFF70:
+        return (0xF8 | int(s[SVBK])) if s[CGB] else 0xFF
     if 0xFF10 <= a < 0xFF40:
         return apu_read(m, s, a)
     if a == 0xFF0F:
         return i64(m[0xFF0F]) | 0xE0
     return i64(m[a])
+
+
+@jit_inline
+def _wram_read(m, s, a):
+    bank = int(s[SVBK])
+    if bank >= 2:
+        return i64(m[WRAM_EXTRA_BASE + (bank - 2) * 0x1000 + (a - 0xD000)])
+    return i64(m[a])
+
+
+@jit_inline
+def _wram_write(m, s, a, v):
+    bank = int(s[SVBK])
+    if bank >= 2:
+        m[WRAM_EXTRA_BASE + (bank - 2) * 0x1000 + (a - 0xD000)] = v
+    else:
+        m[a] = v
 
 
 @jit_inline
@@ -141,16 +189,22 @@ def rb(m, rom, ram, s, a):
     if a < 0x8000:
         return i64(rom[int(s[ROM1_OFF]) + a - 0x4000])
     if a < 0xA000:
+        if s[VBK]:
+            return i64(m[VRAM1_BASE + (a - 0x8000)])
         return i64(m[a])
     if a < 0xC000:
         off = int(s[RAM_OFF])
         if off < 0:
             return rtc_read(s) if off == -2 else 0xFF
         return i64(ram[(off + a - 0xA000) % int(s[RAM_SIZE])])
-    if a < 0xE000:
+    if a < 0xD000:
         return i64(m[a])
-    if a < 0xFE00:
+    if a < 0xE000:
+        return _wram_read(m, s, a)
+    if a < 0xF000:
         return i64(m[a - 0x2000])
+    if a < 0xFE00:
+        return _wram_read(m, s, a - 0x2000)
     if a < 0xFEA0:
         return i64(m[a])
     if a < 0xFF00:
@@ -158,6 +212,35 @@ def rb(m, rom, ram, s, a):
     if a < 0xFF80:
         return io_read(m, s, a)
     return i64(m[a])
+
+
+@jit
+def _hdma_copy_block(m, rom, ram, s):
+    src = int(s[HDMA_SRC]) & 0xFFFF
+    dst = 0x8000 | (int(s[HDMA_DST]) & 0x1FF0)
+    vbk = int(s[VBK])
+    for i in range(16):
+        val = rb(m, rom, ram, s, (src + i) & 0xFFFF)
+        da = dst + i
+        if vbk:
+            m[VRAM1_BASE + (da - 0x8000)] = val
+        else:
+            m[da] = val
+    s[HDMA_SRC] = (src + 16) & 0xFFFF
+    s[HDMA_DST] = 0x8000 | ((dst + 16) & 0x1FFF)
+
+
+@jit
+def hdma_step(m, rom, ram, s):
+    s[HDMA_PENDING] = 0
+    if not s[HDMA_ACTIVE]:
+        return
+    _hdma_copy_block(m, rom, ram, s)
+    rem = int(s[HDMA_REM]) - 1
+    s[HDMA_REM] = rem
+    if rem <= 0:
+        s[HDMA_ACTIVE] = 0
+        s[HDMA_REM] = 0
 
 
 @jit
@@ -179,6 +262,59 @@ def io_write(m, rom, ram, s, a, v):
     elif a == 0xFF4D:
         if s[CGB]:
             s[SPEED_ARMED] = v & 1
+    elif a == 0xFF4F:
+        if s[CGB]:
+            s[VBK] = v & 1
+    elif a == 0xFF51:
+        if s[CGB]:
+            s[HDMA_SRC] = (int(s[HDMA_SRC]) & 0x00F0) | (v << 8)
+    elif a == 0xFF52:
+        if s[CGB]:
+            s[HDMA_SRC] = (int(s[HDMA_SRC]) & 0xFF00) | (v & 0xF0)
+    elif a == 0xFF53:
+        if s[CGB]:
+            s[HDMA_DST] = (int(s[HDMA_DST]) & 0x00F0) | 0x8000 | ((v & 0x1F) << 8)
+    elif a == 0xFF54:
+        if s[CGB]:
+            s[HDMA_DST] = (int(s[HDMA_DST]) & 0x9F00) | (v & 0xF0)
+    elif a == 0xFF55:
+        if s[CGB]:
+            if s[HDMA_ACTIVE] and (v & 0x80) == 0:
+                s[HDMA_ACTIVE] = 0
+            elif (v & 0x80) == 0:
+                blocks = (v & 0x7F) + 1
+                for _ in range(blocks):
+                    _hdma_copy_block(m, rom, ram, s)
+                s[HDMA_ACTIVE] = 0
+                s[HDMA_REM] = 0
+            else:
+                s[HDMA_ACTIVE] = 1
+                s[HDMA_REM] = (v & 0x7F) + 1
+    elif a == 0xFF68:
+        if s[CGB]:
+            s[BCPS] = v & 0xBF
+    elif a == 0xFF69:
+        if s[CGB]:
+            idx = int(s[BCPS]) & 0x3F
+            m[BGP_PAL_BASE + idx] = v
+            if int(s[BCPS]) & 0x80:
+                s[BCPS] = 0x80 | ((idx + 1) & 0x3F)
+    elif a == 0xFF6A:
+        if s[CGB]:
+            s[OCPS] = v & 0xBF
+    elif a == 0xFF6B:
+        if s[CGB]:
+            idx = int(s[OCPS]) & 0x3F
+            m[OBP_PAL_BASE + idx] = v
+            if int(s[OCPS]) & 0x80:
+                s[OCPS] = 0x80 | ((idx + 1) & 0x3F)
+    elif a == 0xFF6C:
+        if s[CGB]:
+            m[0xFF6C] = v & 1
+    elif a == 0xFF70:
+        if s[CGB]:
+            b = v & 7
+            s[SVBK] = b if b != 0 else 1
     elif a == 0xFF05:
         tima_write(m, s, v)
     elif a == 0xFF07:
@@ -221,17 +357,24 @@ def wb(m, rom, ram, s, a, v):
     if a < 0x8000:
         mbc_write(s, a, v)
     elif a < 0xA000:
-        m[a] = v
+        if s[VBK]:
+            m[VRAM1_BASE + (a - 0x8000)] = v
+        else:
+            m[a] = v
     elif a < 0xC000:
         off = int(s[RAM_OFF])
         if off >= 0:
             ram[(off + a - 0xA000) % int(s[RAM_SIZE])] = v
         elif off == -2:
             rtc_write(s, v)
-    elif a < 0xE000:
+    elif a < 0xD000:
         m[a] = v
-    elif a < 0xFE00:
+    elif a < 0xE000:
+        _wram_write(m, s, a, v)
+    elif a < 0xF000:
         m[a - 0x2000] = v
+    elif a < 0xFE00:
+        _wram_write(m, s, a - 0x2000, v)
     elif a < 0xFEA0:
         m[a] = v
     elif a < 0xFF00:

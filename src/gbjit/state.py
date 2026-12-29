@@ -125,7 +125,18 @@ PPU_SPR_CURSOR = 107  # next sprite index in SPR_LIST for mode-3 stall accountin
 PPU_SPR_LAST_TILE = 108  # last BG tile index that caused a sprite stall
 PPU_SPR_PEN_REM = 109  # remaining sprite penalty dots budgeted for this line
 
-STATE_SIZE = 110
+# --- Game Boy Color: banking, palettes, HDMA --------------------------------
+VBK = 110  # active VRAM bank (0 or 1)
+SVBK = 111  # active WRAM bank at $D000-$DFFF (1..7)
+BCPS = 112  # BG palette index + auto-increment (bit 7)
+OCPS = 113  # OBJ palette index + auto-increment (bit 7)
+HDMA_SRC = 114  # 16-bit HDMA source address
+HDMA_DST = 115  # 16-bit HDMA destination address in VRAM ($8000-$9FF0)
+HDMA_REM = 116  # remaining 16-byte blocks in active HBlank DMA
+HDMA_ACTIVE = 117  # 1 when an HBlank DMA transfer is active
+HDMA_PENDING = 118  # 1 when HBlank just started and 16 bytes of HDMA should copy
+
+STATE_SIZE = 119
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
 AUDIO_RATE = 44100
@@ -147,7 +158,15 @@ AUDIO_BASE = 0x11300  # ring buffer of int16 stereo frames (little-endian)
 AUDIO_CAP = 4096  # frames (about 93 ms)
 FB_BASE = AUDIO_BASE + AUDIO_CAP * 4  # 160x144 shade indices, row-major
 FB_SIZE = 160 * 144
-MEM_SIZE = FB_BASE + FB_SIZE
+VRAM1_BASE = FB_BASE + FB_SIZE  # 8 KiB CGB VRAM bank 1
+VRAM1_SIZE = 0x2000
+WRAM_EXTRA_BASE = VRAM1_BASE + VRAM1_SIZE  # 24 KiB CGB WRAM banks 2..7
+WRAM_EXTRA_SIZE = 6 * 0x1000
+BGP_PAL_BASE = WRAM_EXTRA_BASE + WRAM_EXTRA_SIZE  # 64 bytes: 8 CGB BG palettes x 4 x 2
+OBP_PAL_BASE = BGP_PAL_BASE + 64  # 64 bytes: 8 CGB OBJ palettes x 4 x 2
+FB_RGB_BASE = OBP_PAL_BASE + 64  # 160x144x3 RGB888 framebuffer for CGB
+FB_RGB_SIZE = 160 * 144 * 3
+MEM_SIZE = FB_RGB_BASE + FB_RGB_SIZE
 
 # --- screen -------------------------------------------------------------------
 SCREEN_W = 160

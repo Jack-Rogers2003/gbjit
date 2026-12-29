@@ -14,13 +14,16 @@ from __future__ import annotations
 from ._jit import jit
 from ._views import i64_view, u8_view
 from .cpu import cpu_step
-from .state import CYCLES, CYCLES_PER_FRAME, FRAME_READY, MEM_SIZE, SPEED, STATE_SIZE
+from .mmu import hdma_step
+from .state import CYCLES, CYCLES_PER_FRAME, FRAME_READY, HDMA_PENDING, MEM_SIZE, SPEED, STATE_SIZE
 
 
 @jit
 def step(m, rom, ram, s):
     """Run one instruction. The timer, PPU and APU advance as it executes."""
     cycles = cpu_step(m, rom, ram, s)
+    if s[HDMA_PENDING]:
+        hdma_step(m, rom, ram, s)
     s[CYCLES] += cycles
     return cycles
 
