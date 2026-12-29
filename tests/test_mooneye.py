@@ -10,6 +10,12 @@ from gbjit.mooneye import run_mooneye
 
 MOONEYE_PPU = ROM_DIR / "mooneye" / "ppu"
 PPU_ROMS = sorted(p.name for p in MOONEYE_PPU.glob("*.gb")) if MOONEYE_PPU.exists() else []
+MOONEYE_ACCEPTANCE = ROM_DIR / "mooneye" / "acceptance"
+ACCEPTANCE_ROMS = (
+    sorted(p.relative_to(MOONEYE_ACCEPTANCE).as_posix() for p in MOONEYE_ACCEPTANCE.rglob("*.gb"))
+    if MOONEYE_ACCEPTANCE.exists()
+    else []
+)
 
 
 def regs_program(b: int, c: int, d: int, e: int, h: int, lo: int) -> bytes:
@@ -33,6 +39,16 @@ def test_runner_times_out_when_there_is_no_verdict():
 @pytest.mark.parametrize("name", PPU_ROMS or ["(fetch ROMs first)"])
 def test_mooneye_ppu(name):
     path = MOONEYE_PPU / name
+    if not path.exists():
+        pytest.skip("run scripts/fetch_test_roms.sh to download the Mooneye ROMs")
+    result = run_mooneye(path.read_bytes(), max_frames=900)
+    assert result.verdict == "passed", name
+
+
+@pytest.mark.blargg
+@pytest.mark.parametrize("name", ACCEPTANCE_ROMS or ["(fetch ROMs first)"])
+def test_mooneye_acceptance(name):
+    path = MOONEYE_ACCEPTANCE / name
     if not path.exists():
         pytest.skip("run scripts/fetch_test_roms.sh to download the Mooneye ROMs")
     result = run_mooneye(path.read_bytes(), max_frames=900)

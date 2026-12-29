@@ -171,6 +171,7 @@ def test_oam_dma_copies_160_bytes(gb):
     for i in range(160):
         gb.write(0xC000 + i, i)
     gb.write(0xFF46, 0xC0)
+    gb.step(162)
     assert gb.read(0xFE00) == 0 and gb.read(0xFE9F) == 159
 
 

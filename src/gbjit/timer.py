@@ -11,7 +11,7 @@ reads 0, and only then is it reloaded from TMA and the interrupt requested.
 from __future__ import annotations
 
 from ._jit import i64, jit
-from .state import DIV_COUNTER, TIMA_DELAY
+from .state import DIV_COUNTER, TIMA_DELAY, TIMA_RELOADED
 
 
 @jit
@@ -43,6 +43,8 @@ def tima_increment(m, s, remaining):
         m[0xFF05] = 0
         if remaining >= 4:
             _reload(m)
+            if remaining < 8:
+                s[TIMA_RELOADED] = 1
         else:
             s[TIMA_DELAY] = 4 - remaining
     else:
@@ -51,6 +53,7 @@ def tima_increment(m, s, remaining):
 
 @jit
 def timer_step(m, s, cycles):
+    s[TIMA_RELOADED] = 0
     old = int(s[DIV_COUNTER])
     new = old + cycles
     s[DIV_COUNTER] = new & 0xFFFF
@@ -59,6 +62,8 @@ def timer_step(m, s, cycles):
         if delay <= cycles:
             s[TIMA_DELAY] = 0
             _reload(m)
+            if delay > cycles - 4:
+                s[TIMA_RELOADED] = 1
         else:
             s[TIMA_DELAY] = delay - cycles
     tac = i64(m[0xFF07])
@@ -77,14 +82,37 @@ def div_reset(m, s):
     """Writing DIV zeroes the counter; that can itself be a falling edge."""
     tac = i64(m[0xFF07])
     if tac & 4:
-        shift = tac_shift(tac)
-        if (int(s[DIV_COUNTER]) >> shift) & 1:
+        bit = tac_shift(tac) - 1
+        if (int(s[DIV_COUNTER]) >> bit) & 1:
             tima_increment(m, s, 0)
     s[DIV_COUNTER] = 0
 
 
 @jit
 def tima_write(m, s, v):
-    """A write to TIMA during the overflow delay cancels the reload."""
+    """A write to TIMA during the reload cycle is ignored; during the delay it cancels."""
+    if s[TIMA_RELOADED]:
+        return
     s[TIMA_DELAY] = 0
     m[0xFF05] = v
+
+
+@jit
+def tma_write(m, s, v):
+    """A write to TMA during the reload cycle also updates TIMA."""
+    m[0xFF06] = v
+    if s[TIMA_RELOADED]:
+        m[0xFF05] = v
+
+
+@jit
+def tac_write(m, s, v):
+    """Writing TAC can cause a falling edge on the timer multiplexer."""
+    old_tac = i64(m[0xFF07])
+    new_tac = v | 0xF8
+    m[0xFF07] = new_tac
+    div = int(s[DIV_COUNTER])
+    old_bit = ((div >> (tac_shift(old_tac) - 1)) & 1) if (old_tac & 4) else 0
+    new_bit = ((div >> (tac_shift(new_tac) - 1)) & 1) if (new_tac & 4) else 0
+    if old_bit and not new_bit:
+        tima_increment(m, s, 0)

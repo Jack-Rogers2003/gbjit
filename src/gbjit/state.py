@@ -136,7 +136,16 @@ HDMA_REM = 116  # remaining 16-byte blocks in active HBlank DMA
 HDMA_ACTIVE = 117  # 1 when an HBlank DMA transfer is active
 HDMA_PENDING = 118  # 1 when HBlank just started and 16 bytes of HDMA should copy
 
-STATE_SIZE = 119
+# --- OAM DMA ----------------------------------------------------------------
+DMA_ACTIVE = 119  # 1 while an OAM DMA transfer is actively copying and blocking OAM
+DMA_SRC = 120  # 16-bit source base address (high byte << 8)
+DMA_BYTE = 121  # next byte index (0..159) to copy
+DMA_PENDING = 122  # T-cycles until a newly written $FF46 transfer begins (8 -> 4 -> 0)
+DMA_PENDING_SRC = 123  # source base address for the pending transfer
+TIMA_RELOADED = 124  # 1 during the M-cycle immediately following a TIMA reload
+SERIAL_BITS = 125  # remaining bits in an active internal-clock serial transfer
+
+STATE_SIZE = 126
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
 AUDIO_RATE = 44100

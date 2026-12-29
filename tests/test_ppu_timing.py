@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from gbjit import GameBoy, build_rom
-from gbjit.ppu import P_DRAW, P_HBLANK, P_OAM
+from gbjit.ppu import P_DRAW, P_HBLANK, P_OAM, ppu_set_next
 from gbjit.state import PPU_CLOCK, PPU_M3LEN, PPU_PHASE
 
 NOPS = b"\x00" * 64 + b"\x18\xfe"
@@ -92,7 +92,9 @@ def forced(gb: GameBoy, phase: int, clock: int = 0, ly: int = 10) -> None:
     gb.write(0xFF40, 0x91)
     gb.s[PPU_PHASE] = phase
     gb.s[PPU_CLOCK] = clock
+    gb.s[PPU_M3LEN] = 172
     gb.mem[0xFF44] = ly
+    ppu_set_next(gb.s)
 
 
 @pytest.mark.parametrize(
@@ -117,7 +119,7 @@ def test_cpu_reads_see_ff_while_locked(phase, clock, vram_read, oam_read):
 def test_cpu_writes_are_dropped_while_drawing_but_pass_in_the_oam_to_draw_gap():
     for phase, clock, vram_ok, oam_ok in (
         (P_DRAW, 0, False, False),
-        (P_OAM, 78, True, True),  # the four-dot gap before drawing
+        (P_OAM, 74, True, True),  # +4 M1 = dot 78, inside the 4-dot gap before drawing
         (P_OAM, 20, True, False),
         (P_HBLANK, 0, True, True),
     ):
