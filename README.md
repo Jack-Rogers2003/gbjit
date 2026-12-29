@@ -17,7 +17,7 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 
 ## Highlights
 
-- **Correct, down to the cycle.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching), `instr_timing`, **`mem_timing`, `mem_timing-2` and `interrupt_time`** (every memory access lands on its exact machine cycle, and interrupt dispatch takes the right time at both CPU speeds) and **all 12 Mooneye PPU tests** (mode timing, LY/STAT edges, VRAM/OAM locking, mode 3 length), and renders `dmg-acid2` with **zero differing pixels** against the published reference.
+- **Correct, down to the cycle.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching), `instr_timing`, **`mem_timing`, `mem_timing-2` and `interrupt_time`** (every memory access lands on its exact machine cycle, and interrupt dispatch takes the right time at both CPU speeds), and **all 66 DMG/generic Mooneye acceptance tests** (including all 12 PPU tests, all 23 `*_timing` tests, all 13 timer tests, OAM DMA, serial clock alignment, `ei_sequence`, `ie_push`, and unused HWIO), and renders `dmg-acid2` with **zero differing pixels** against the published reference.
 - **Fast.** Roughly **29-41x faster than the same source run as plain Python**, and 13-14x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
 - **Sound.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes all 12 Blargg `dmg_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
 - **A real backend, not just a toy loop.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
@@ -279,8 +279,7 @@ Targets both the original DMG Game Boy and Game Boy Color (CGB). Honest scope:
 - **Timing is exact per memory access, not per clock tick.** Accesses happen at the start of their machine cycle, which is what the `mem_timing` ROMs measure. Sub-cycle effects (such as exactly when within a cycle the PPU latches a register) are not modelled.
 - **Audio is accurate for normal use, not to the cycle.** It passes all twelve `dmg_sound` ROMs, including wave-RAM access while the channel plays and the original hardware's wave-RAM corruption on retrigger. The wave-RAM access windows were calibrated against those test ROMs rather than derived from hardware documentation, so they are correct for what the ROMs measure and less certain beyond it. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
 - **The PPU is phase-accurate and renders Mode 3 pixel-by-pixel.** Mode timing, the LY and LY=LYC edges, VRAM/OAM locking (reads and writes lock at slightly different dots), the first line after LCD-on, the extra mode 2 STAT interrupt at VBlank, mode 3's growth with SCX and with sprites, and mid-line register writes (`LCDC`, `SCX`, `SCY`, `BGP`, `OBP0`, `OBP1`, `WX`, `WY`) are all modelled. Not modelled: the window's 6-dot penalty and LY=153 reading 0 early. The edge positions were calibrated against the Mooneye ROMs rather than derived from hardware documentation.
-- **Other Mooneye categories are only partly covered.** The whole PPU category passes; in the wider acceptance suite most remaining failures are exact CPU timing of call/ret/push/jump, OAM DMA timing, a few timer edge cases and boot-state variants for other hardware revisions.
-- **OAM DMA is instantaneous.**
+- **Mooneye acceptance suite.** All 66 DMG-ABC and generic Mooneye acceptance ROMs pass (PPU, timer, CPU/instruction timing, OAM DMA, interrupts, serial, bits, and DMG-ABC boot state). The 10 boot-state ROMs for other hardware revisions (`dmg0`, `mgb`, `sgb`, `sgb2`) are not targeted.
 - **MBC1, MBC3 (including the real-time clock) and MBC5 are supported.** MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
 - **Game Boy Color is supported.** CGB-only (`0xC0`) and CGB-enhanced (`0x80`) cartridges boot in CGB mode with double-speed switching (`KEY1` + `STOP`), VRAM banking (`VBK`), WRAM banking (`SVBK` + echo RAM), 15-bit BG/OBJ colour palettes (`BCPS`/`BCPD`, `OCPS`/`OCPD`), CGB tile/window attributes, OAM-index vs `OPRI` sprite priority, and GDMA/HBlank DMA (`HDMA1`–`HDMA5`). DMG-only cartridges run in DMG mode so existing DMG hardware tests stay bit-identical.
 
@@ -303,8 +302,8 @@ uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_r
 | Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
 | Service | Storage lifecycle and cascades, every API route, error codes, limits |
 | Double speed & CGB | KEY1 register, switching via STOP, CGB/CGB-enhanced boot identity, frame length doubling while audio stays real-time, timer counting CPU cycles at either speed, VRAM/WRAM banking, BG/OBJ colour palettes, tile attributes, OAM/`OPRI` priority, GDMA & HBlank DMA |
-| Access timing | Every memory read and write observed at its exact cycle through the DIV counter; TIMA overflow delay and its cancellation; an invariant over all 512 opcodes that per-access cycles never exceed the reported total |
-| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `mem_timing`, `mem_timing-2`, `interrupt_time`, all twelve `dmg_sound` ROMs, the 12 Mooneye PPU ROMs, `dmg-acid2` screen hash |
+| Access timing | Every memory read and write observed at its exact cycle through the DIV counter; high-then-low stack push ordering; OAM DMA 1 M-cycle startup delay, 160-cycle transfer, and OAM blocking; TIMA overflow delay and its cancellation; an invariant over all 512 opcodes that per-access cycles never exceed the reported total |
+| Hardware ROMs | Blargg `cpu_instrs` (individual and combined), `instr_timing`, `mem_timing`, `mem_timing-2`, `interrupt_time`, all twelve `dmg_sound` ROMs, all 66 DMG/generic Mooneye acceptance ROMs, `dmg-acid2` screen hash |
 | Equivalence | Compiled core vs. pure-Python interpretation of the same source |
 
 Test ROMs are downloaded by a script and never committed.
@@ -349,7 +348,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-The window's 6-dot penalty, exact CPU timing for call/ret/push (the Mooneye `*_timing` ROMs), OAM DMA timing, and WebSocket streaming of frames from sessions.
+The window's 6-dot penalty and WebSocket streaming of frames from sessions.
 
 ## Legal
 

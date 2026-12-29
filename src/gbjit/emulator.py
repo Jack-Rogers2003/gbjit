@@ -17,7 +17,7 @@ from .apu import apu_sync
 from .cartridge import Cartridge, CartridgeError
 from .cpu import cpu_step
 from .mmu import mbc_update, rb, wb
-from .ppu import P_VBLANK, ppu_set_next, update_stat
+from .ppu import P_VBLANK_B, ppu_set_next, update_stat
 from .rtc import rtc_add_seconds, rtc_sync
 from .state import (
     APU_POWER,
@@ -27,6 +27,7 @@ from .state import (
     BGP_PAL_BASE,
     BUTTONS,
     CGB,
+    CH1,
     CYCLES,
     DIV_COUNTER,
     FB_BASE,
@@ -73,6 +74,7 @@ from .state import (
     SERIAL_BASE,
     SERIAL_LEN,
     SP,
+    SQ_ON,
     STATE_SIZE,
     SVBK,
     VBK,
@@ -172,11 +174,12 @@ class GameBoy:
             self.fb_rgb.fill(0xFF)
         mbc_update(s)
         s[APU_POWER] = 1
+        s[CH1 + SQ_ON] = 1
         self._audio_read = 0
         s[DIV_COUNTER] = 0xABCC
         s[PPU_MODE] = 1
-        self.mem[0xFF44] = 153
-        s[PPU_PHASE] = P_VBLANK
+        self.mem[0xFF44] = 0
+        s[PPU_PHASE] = P_VBLANK_B
         ppu_set_next(s)
         update_stat(self.mem, s)
 

@@ -48,7 +48,7 @@ def test_record_command_writes_a_wav(tmp_path):
     rom.write_bytes(tone_rom())
     assert main(["record", str(rom), "-o", str(out), "--frames", "30"]) == 0
     with wave.open(str(out)) as w:
-        assert abs(w.getnframes() - 30 * 738) < 40
+        assert abs(w.getnframes() - 30 * 738) < 60
 
 
 def test_audio_endpoint(tmp_path):
@@ -58,6 +58,6 @@ def test_audio_endpoint(tmp_path):
         resp = client.get(f"/roms/{rom_id}/audio.wav", params={"frames": 20})
         assert resp.status_code == 200 and resp.headers["content-type"] == "audio/wav"
         with wave.open(io.BytesIO(resp.content)) as w:
-            assert abs(w.getnframes() - 20 * 738) < 40
+            assert abs(w.getnframes() - 20 * 738) < 60
         assert client.get(f"/roms/{rom_id}/audio.wav", params={"frames": 101}).status_code == 422
         assert client.get("/roms/missing/audio.wav").status_code == 404

@@ -122,3 +122,72 @@ def test_every_opcode_accounts_for_no_more_cycles_than_it_returns(prefixed):
             gb.s[SYNCED] = 0
             assert cycles % 4 == 0 and 4 <= cycles <= 24, (hex(op), prefixed, cycles)
             assert elapsed % 4 == 0 and 0 < elapsed <= cycles, (hex(op), prefixed, elapsed, cycles)
+
+
+@pytest.mark.parametrize(
+    ("code", "regs", "total", "at"),
+    [
+        (bytes([0xC5]), {"SP": 0xFF05}, 16, 8),  # push bc: high byte to FF04 at M3 (8)
+        (bytes([0xC5]), {"SP": 0xFF06}, 16, 12),  # push bc: low byte to FF04 at M4 (12)
+        (bytes([0xCD, 0x00, 0x02]), {"SP": 0xFF05}, 24, 16),  # call: hi at M5 (16)
+        (bytes([0xCD, 0x00, 0x02]), {"SP": 0xFF06}, 24, 20),  # call: lo at M6 (20)
+        (bytes([0xC7]), {"SP": 0xFF05}, 16, 8),  # rst 00: hi at M3 (8)
+        (bytes([0xC7]), {"SP": 0xFF06}, 16, 12),  # rst 00: lo at M4 (12)
+    ],
+)
+def test_push_call_rst_write_high_then_low_at_exact_cycles(code, regs, total, at):
+    """Stack pushes write the high byte at SP-1 first, then the low byte at SP-2."""
+    gb = machine(code, **regs)
+    gb.s[DIV_COUNTER] = 0x1234
+    assert gb.cpu_only_step() == total
+    assert gb.s[DIV_COUNTER] == total - at
+
+
+def test_ret_and_ret_cc_read_at_exact_cycles():
+    """RET reads SP at M2 (4); taken RET cc reads SP at M3 (8)."""
+    gb = machine(bytes([0xC9]), SP=0xFF04)
+    gb.s[DIV_COUNTER] = 0x100 - 4
+    gb.cpu_only_step()
+    assert (gb.reg("PC") & 0xFF) == 1
+
+    gb = machine(bytes([0xC0]), SP=0xFF04, F=0x00)  # RET NZ (taken)
+    gb.s[DIV_COUNTER] = 0x100 - 8
+    gb.cpu_only_step()
+    assert (gb.reg("PC") & 0xFF) == 1
+
+
+def test_oam_dma_startup_delay_and_blocking():
+    """OAM DMA has a 1 M-cycle startup delay, then blocks OAM for 160 M-cycles."""
+    gb = machine(b"\x00" * 16)
+    gb.write(0xFF40, 0)  # LCD off so PPU mode never blocks OAM
+    for i in range(160):
+        gb.write(0xC000 + i, (i + 1) & 0xFF)
+    gb.write(0xFE00, 0xAA)
+
+    # Run from HRAM ($FF80):
+    #   LD A, $C0       (2M)
+    #   LDH ($46), A    (3M, writes $FF46 at M-cycle k)
+    #   LD B, 39        (2M: k+1 .. k+2)
+    #   DEC B; JR NZ,-3 (38*4 + 3 = 155M: k+3 .. k+157)
+    #   NOP; NOP        (2M: k+158 .. k+159)
+    #   LD A, (HL)      (M1 at k+160, M2 reads $FE00 at k+161 -> still blocked)
+    #   LD A, (HL)      (M1 at k+162, M2 reads $FE00 at k+163 -> unblocked)
+    hram = bytes([0x3E, 0xC0, 0xE0, 0x46, 0x06, 39, 0x05, 0x20, 0xFD, 0x00, 0x00, 0x7E, 0x7E])
+    for i, b in enumerate(hram):
+        gb.write(0xFF80 + i, b)
+    gb.set_reg("PC", 0xFF80)
+    gb.set_reg("HL", 0xFE00)
+
+    gb.cpu_only_step()  # LD A, $C0
+    gb.cpu_only_step()  # LDH ($46), A
+    gb.cpu_only_step()  # LD B, 39
+    for _ in range(39 * 2):  # 39 iterations of (DEC B, JR NZ)
+        gb.cpu_only_step()
+    gb.cpu_only_step()  # NOP
+    gb.cpu_only_step()  # NOP
+    gb.cpu_only_step()  # LD A, (HL) -> reads $FE00 at k+161 (blocked!)
+    assert gb.reg("A") == 0xFF
+    gb.cpu_only_step()  # LD A, (HL) -> reads $FE00 at k+163 (unblocked!)
+    assert gb.reg("A") == 1
+    for i in range(160):
+        assert gb.read(0xFE00 + i) == (i + 1) & 0xFF

@@ -25,14 +25,77 @@ from .ppu import (
     vram_read_blocked,
     vram_write_blocked,
 )
-from .state import ELAPSED, SPEED, SYNCED
+from .state import (
+    DIV_COUNTER,
+    DMA_ACTIVE,
+    DMA_BYTE,
+    DMA_PENDING,
+    DMA_PENDING_SRC,
+    DMA_SRC,
+    ELAPSED,
+    SERIAL_BITS,
+    SPEED,
+    SYNCED,
+)
 from .timer import timer_step
 
 
 @jit_inline
-def deliver(m, s, cycles):
+def dma_step(m, rom, ram, s, cycles):
+    """Advance OAM DMA by ``cycles`` CPU T-cycles (one byte per 4 T-cycles)."""
+    if s[DMA_ACTIVE] == 0 and s[DMA_PENDING] == 0:
+        return
+    rem = cycles
+    while rem >= 4:
+        if s[DMA_ACTIVE]:
+            idx = int(s[DMA_BYTE])
+            src_addr = int(s[DMA_SRC]) + idx
+            if src_addr >= 0xFE00:
+                src_addr -= 0x2000
+            m[0xFE00 + idx] = rb(m, rom, ram, s, src_addr)
+            idx += 1
+            if idx >= 160:
+                s[DMA_ACTIVE] = 0
+                s[DMA_BYTE] = 0
+            else:
+                s[DMA_BYTE] = idx
+        if s[DMA_PENDING] > 0:
+            p = int(s[DMA_PENDING]) - 4
+            s[DMA_PENDING] = p
+            if p == 0:
+                s[DMA_ACTIVE] = 1
+                s[DMA_SRC] = s[DMA_PENDING_SRC]
+                s[DMA_BYTE] = 0
+        rem -= 4
+
+
+@jit_inline
+def serial_step(m, s, cycles):
+    """Advance an active internal-clock serial transfer on falling edges of DIV bit 8."""
+    rem = int(s[SERIAL_BITS])
+    if rem <= 0:
+        return
+    old = int(s[DIV_COUNTER])
+    edges = ((old + cycles) >> 9) - (old >> 9)
+    if edges <= 0:
+        return
+    rem -= edges
+    if rem <= 0:
+        s[SERIAL_BITS] = 0
+        m[0xFF01] = 0xFF
+        m[0xFF02] = int(m[0xFF02]) & 0x7F
+        m[0xFF0F] = int(m[0xFF0F]) | 0x08
+    else:
+        s[SERIAL_BITS] = rem
+        m[0xFF01] = ((int(m[0xFF01]) << edges) | ((1 << edges) - 1)) & 0xFF
+
+
+@jit_inline
+def deliver(m, rom, ram, s, cycles):
     """Advance every peripheral by ``cycles`` T-cycles."""
     if cycles > 0:
+        dma_step(m, rom, ram, s, cycles)
+        serial_step(m, s, cycles)
         timer_step(m, s, cycles)
         slow = cycles >> int(s[SPEED])  # in double speed the PPU and APU run at half the CPU rate
         ppu_step(m, s, slow)
@@ -40,12 +103,12 @@ def deliver(m, s, cycles):
 
 
 @jit
-def sync_now(m, s):
+def sync_now(m, rom, ram, s):
     """Give the peripherals the cycles consumed so far in this instruction."""
     n = s[ELAPSED] - s[SYNCED]
     if n > 0:
         s[SYNCED] = s[ELAPSED]
-        deliver(m, s, n)
+        deliver(m, rom, ram, s, n)
 
 
 @jit
@@ -54,14 +117,14 @@ def cread(m, rom, ram, s, a):
     blocked = False
     if a >= 0x8000:
         if a < 0xA000:
-            sync_now(m, s)
+            sync_now(m, rom, ram, s)
             blocked = vram_read_blocked(m, s)
         elif a >= 0xFE00:
             if a < 0xFEA0:
-                sync_now(m, s)
-                blocked = oam_read_blocked(m, s)
+                sync_now(m, rom, ram, s)
+                blocked = bool(s[DMA_ACTIVE]) or oam_read_blocked(m, s)
             elif a < 0xFF80:
-                sync_now(m, s)
+                sync_now(m, rom, ram, s)
     v = 0xFF if blocked else rb(m, rom, ram, s, a)
     s[ELAPSED] += 4
     return v
@@ -73,14 +136,14 @@ def cwrite(m, rom, ram, s, a, v):
     blocked = False
     if a >= 0x8000:
         if a < 0xA000:
-            sync_now(m, s)
+            sync_now(m, rom, ram, s)
             blocked = vram_write_blocked(m, s)
         elif a >= 0xFE00:
             if a < 0xFEA0:
-                sync_now(m, s)
-                blocked = oam_write_blocked(m, s)
+                sync_now(m, rom, ram, s)
+                blocked = bool(s[DMA_ACTIVE]) or oam_write_blocked(m, s)
             elif a < 0xFF80:
-                sync_now(m, s)
+                sync_now(m, rom, ram, s)
     if not blocked:
         wb(m, rom, ram, s, a, v)
     s[ELAPSED] += 4
@@ -93,9 +156,9 @@ def tick(s):
 
 
 @jit_inline
-def finish(m, s, cycles):
+def finish(m, rom, ram, s, cycles):
     """End of instruction: deliver whatever has not been delivered yet."""
     n = cycles - s[SYNCED]
     s[ELAPSED] = 0
     s[SYNCED] = 0
-    deliver(m, s, n)
+    deliver(m, rom, ram, s, n)

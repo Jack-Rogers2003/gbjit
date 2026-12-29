@@ -18,6 +18,8 @@ from .state import (
     BGP_PAL_BASE,
     CGB,
     DIV_COUNTER,
+    DMA_PENDING,
+    DMA_PENDING_SRC,
     HDMA_ACTIVE,
     HDMA_DST,
     HDMA_PENDING,
@@ -39,6 +41,7 @@ from .state import (
     RTC_PRESENT,
     RTC_SEL,
     SERIAL_BASE,
+    SERIAL_BITS,
     SERIAL_CAP,
     SERIAL_LEN,
     SPEED,
@@ -48,7 +51,7 @@ from .state import (
     VRAM1_BASE,
     WRAM_EXTRA_BASE,
 )
-from .timer import div_reset, tima_write
+from .timer import div_reset, tac_write, tima_write, tma_write
 
 
 @jit
@@ -134,34 +137,44 @@ def io_read(m, s, a):
         if (sel & 0x20) == 0:
             low &= ~((joy >> 4) & 0x0F)
         return 0xC0 | sel | (low & 0x0F)
+    if a == 0xFF02:
+        return i64(m[0xFF02]) | 0x7E
+    if a == 0xFF03 or (0xFF08 <= a <= 0xFF0E):
+        return 0xFF
     if a == 0xFF04:
         return (int(s[DIV_COUNTER]) >> 8) & 0xFF
-    if a == 0xFF4D:
-        if s[CGB]:
-            return 0x7E | (int(s[SPEED]) << 7) | int(s[SPEED_ARMED])
-        return 0xFF
-    if a == 0xFF4F:
-        return (0xFE | int(s[VBK])) if s[CGB] else 0xFF
-    if a == 0xFF55:
-        if s[CGB] and s[HDMA_ACTIVE]:
-            return (int(s[HDMA_REM]) - 1) & 0x7F
-        return 0xFF
-    if a == 0xFF68:
-        return (int(s[BCPS]) | 0x40) if s[CGB] else 0xFF
-    if a == 0xFF69:
-        return i64(m[BGP_PAL_BASE + (int(s[BCPS]) & 0x3F)]) if s[CGB] else 0xFF
-    if a == 0xFF6A:
-        return (int(s[OCPS]) | 0x40) if s[CGB] else 0xFF
-    if a == 0xFF6B:
-        return i64(m[OBP_PAL_BASE + (int(s[OCPS]) & 0x3F)]) if s[CGB] else 0xFF
-    if a == 0xFF6C:
-        return ((i64(m[0xFF6C]) & 1) | 0xFE) if s[CGB] else 0xFF
-    if a == 0xFF70:
-        return (0xF8 | int(s[SVBK])) if s[CGB] else 0xFF
-    if 0xFF10 <= a < 0xFF40:
-        return apu_read(m, s, a)
+    if a == 0xFF07:
+        return i64(m[0xFF07]) | 0xF8
     if a == 0xFF0F:
         return i64(m[0xFF0F]) | 0xE0
+    if 0xFF10 <= a < 0xFF40:
+        return apu_read(m, s, a)
+    if a == 0xFF41:
+        return i64(m[0xFF41]) | 0x80
+    if a >= 0xFF4C:
+        if not s[CGB]:
+            return 0xFF
+        if a == 0xFF4D:
+            return 0x7E | (int(s[SPEED]) << 7) | int(s[SPEED_ARMED])
+        if a == 0xFF4F:
+            return 0xFE | int(s[VBK])
+        if a == 0xFF55:
+            if s[HDMA_ACTIVE]:
+                return (int(s[HDMA_REM]) - 1) & 0x7F
+            return 0xFF
+        if a == 0xFF68:
+            return int(s[BCPS]) | 0x40
+        if a == 0xFF69:
+            return i64(m[BGP_PAL_BASE + (int(s[BCPS]) & 0x3F)])
+        if a == 0xFF6A:
+            return int(s[OCPS]) | 0x40
+        if a == 0xFF6B:
+            return i64(m[OBP_PAL_BASE + (int(s[OCPS]) & 0x3F)])
+        if a == 0xFF6C:
+            return (i64(m[0xFF6C]) & 1) | 0xFE
+        if a == 0xFF70:
+            return 0xF8 | int(s[SVBK])
+        return 0xFF
     return i64(m[a])
 
 
@@ -253,10 +266,11 @@ def io_write(m, rom, ram, s, a, v):
             if n < SERIAL_CAP:
                 m[SERIAL_BASE + n] = m[0xFF01]
                 s[SERIAL_LEN] = n + 1
-            m[a] = 0x7E  # transfer completes instantly
-            m[0xFF0F] = i64(m[0xFF0F]) | 0x08
+            m[a] = v | 0x7E
+            s[SERIAL_BITS] = 8
         else:
             m[a] = (v & 0x81) | 0x7E
+            s[SERIAL_BITS] = 0
     elif a == 0xFF04:
         div_reset(m, s)
     elif a == 0xFF4D:
@@ -317,8 +331,10 @@ def io_write(m, rom, ram, s, a, v):
             s[SVBK] = b if b != 0 else 1
     elif a == 0xFF05:
         tima_write(m, s, v)
+    elif a == 0xFF06:
+        tma_write(m, s, v)
     elif a == 0xFF07:
-        m[a] = v | 0xF8
+        tac_write(m, s, v)
     elif a == 0xFF0F:
         m[a] = v | 0xE0
     elif a == 0xFF40:
@@ -344,9 +360,8 @@ def io_write(m, rom, ram, s, a, v):
         wave_ram_write(m, s, a, v)
     elif a == 0xFF46:
         m[a] = v
-        src = v << 8
-        for i in range(160):  # OAM DMA, performed instantly
-            m[0xFE00 + i] = rb(m, rom, ram, s, src + i)
+        s[DMA_PENDING] = 8
+        s[DMA_PENDING_SRC] = v << 8
     else:
         m[a] = v
 

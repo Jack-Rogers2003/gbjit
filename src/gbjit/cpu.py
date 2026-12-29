@@ -38,10 +38,10 @@ def _rb16(m, rom, ram, s, a):
 
 @jit_inline
 def _push(m, rom, ram, s, v):
-    sp = (int(s[SP]) - 2) & 0xFFFF
-    s[SP] = sp
-    cwrite(m, rom, ram, s, sp, v & 0xFF)
-    cwrite(m, rom, ram, s, (sp + 1) & 0xFFFF, v >> 8)
+    sp = int(s[SP])
+    cwrite(m, rom, ram, s, (sp - 1) & 0xFFFF, v >> 8)
+    cwrite(m, rom, ram, s, (sp - 2) & 0xFFFF, v & 0xFF)
+    s[SP] = (sp - 2) & 0xFFFF
 
 
 @jit_inline
@@ -270,14 +270,23 @@ def cpu_exec(m, rom, ram, s):
         s[HALTED] = 0
         if s[IME]:
             s[IME] = 0
-            bit = 0
-            while not (pending & (1 << bit)):
-                bit += 1
-            m[0xFF0F] = i64(m[0xFF0F]) & ~(1 << bit)
-            tick(s)  # dispatch: two internal cycles, two pushes, one internal
+            tick(s)  # dispatch: two internal cycles, high push, vector check, low push
             tick(s)
-            _push(m, rom, ram, s, int(s[PC]))
-            s[PC] = 0x40 + bit * 8
+            sp = int(s[SP])
+            pc = int(s[PC])
+            cwrite(m, rom, ram, s, (sp - 1) & 0xFFFF, pc >> 8)
+            now_pending = i64(m[0xFF0F]) & i64(m[0xFFFF]) & 0x1F
+            if now_pending:
+                bit = 0
+                while not (now_pending & (1 << bit)):
+                    bit += 1
+                m[0xFF0F] = i64(m[0xFF0F]) & ~(1 << bit)
+                vec = 0x40 + bit * 8
+            else:
+                vec = 0
+            cwrite(m, rom, ram, s, (sp - 2) & 0xFFFF, pc & 0xFF)
+            s[SP] = (sp - 2) & 0xFFFF
+            s[PC] = vec
             return 20
     if s[HALTED]:
         return 4
@@ -473,7 +482,8 @@ def cpu_exec(m, rom, ram, s):
             s[IME_PENDING] = 0
             return 4
         if y == 7:  # EI
-            s[IME_PENDING] = 2
+            if s[IME_PENDING] == 0:
+                s[IME_PENDING] = 2
             return 4
         return 4  # undefined opcode
     if z == 4:
@@ -515,5 +525,5 @@ def cpu_exec(m, rom, ram, s):
 def cpu_step(m, rom, ram, s):
     """Execute one instruction; the timer, PPU and APU advance with it."""
     cycles = cpu_exec(m, rom, ram, s)
-    finish(m, s, cycles)
+    finish(m, rom, ram, s, cycles)
     return cycles

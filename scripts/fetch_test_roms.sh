@@ -56,13 +56,24 @@ if [[ ! -s "$DEST/timing/interrupt_time.gb" ]]; then
   echo "fetching interrupt_time"
   curl -fsSL "$BASE/interrupt_time/interrupt_time.gb" -o "$DEST/timing/interrupt_time.gb"
 fi
-# Mooneye PPU tests come from the community bundle (3.7 MB); only the PPU ROMs are kept.
-mkdir -p "$DEST/mooneye/ppu"
-if ! ls "$DEST/mooneye/ppu"/*.gb >/dev/null 2>&1; then
-  echo "fetching Mooneye PPU ROMs"
+# Mooneye acceptance suite (DMG-ABC / generic tests; excludes hardware-revision-specific ROMs).
+mkdir -p "$DEST/mooneye/ppu" "$DEST/mooneye/acceptance"
+if ! ls "$DEST/mooneye/ppu"/*.gb >/dev/null 2>&1 || ! ls "$DEST/mooneye/acceptance"/*.gb >/dev/null 2>&1; then
+  echo "fetching Mooneye ROMs"
   zip_tmp="$(mktemp)"
   curl -fsSL "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip" -o "$zip_tmp"
   unzip -j -o -q "$zip_tmp" 'mooneye-test-suite/acceptance/ppu/*.gb' -d "$DEST/mooneye/ppu"
+  (
+    cd "$DEST/mooneye/acceptance"
+    unzip -o -q "$zip_tmp" 'mooneye-test-suite/acceptance/*.gb' \
+      -x 'mooneye-test-suite/acceptance/*-dmg0.gb' \
+         'mooneye-test-suite/acceptance/*-mgb.gb' \
+         'mooneye-test-suite/acceptance/*-sgb.gb' \
+         'mooneye-test-suite/acceptance/*-sgb2.gb' \
+         'mooneye-test-suite/acceptance/*-S.gb'
+    mv mooneye-test-suite/acceptance/* .
+    rm -rf mooneye-test-suite
+  )
   rm -f "$zip_tmp"
 fi
 echo "done: $(ls "$DEST" | wc -l) ROMs in $DEST"
