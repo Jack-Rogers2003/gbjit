@@ -49,6 +49,7 @@ class Cartridge:
     rom_banks: int
     ram_size: int
     cgb_only: bool
+    cgb_supported: bool
     header_checksum_ok: bool
     sha256: str
 
@@ -78,6 +79,7 @@ class Cartridge:
             rom_banks=banks,
             ram_size=_RAM_SIZES.get(data[0x149], 0),
             cgb_only=data[0x143] == 0xC0,
+            cgb_supported=data[0x143] in (0x80, 0xC0),
             header_checksum_ok=checksum == data[0x14D],
             sha256=hashlib.sha256(data).hexdigest(),
         )

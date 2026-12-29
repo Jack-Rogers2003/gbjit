@@ -24,11 +24,14 @@ from .state import (
     APU_WRITE,
     AUDIO_BASE,
     AUDIO_CAP,
+    BGP_PAL_BASE,
     BUTTONS,
     CGB,
     CYCLES,
     DIV_COUNTER,
     FB_BASE,
+    FB_RGB_BASE,
+    FB_RGB_SIZE,
     FB_SIZE,
     FRAMES,
     IME,
@@ -36,6 +39,7 @@ from .state import (
     MBC_B1,
     MBC_KIND,
     MEM_SIZE,
+    OBP_PAL_BASE,
     PC,
     PPU_MODE,
     PPU_PHASE,
@@ -70,6 +74,8 @@ from .state import (
     SERIAL_LEN,
     SP,
     STATE_SIZE,
+    SVBK,
+    VBK,
 )
 
 # Classic green-tinted DMG palette, light to dark.
@@ -117,6 +123,9 @@ class GameBoy:
         self.s: NDArray[np.int64] = np.zeros(STATE_SIZE, dtype=np.int64)
         # The framebuffer is a view into the main memory block (see ``state.FB_BASE``).
         self.fb: NDArray[np.uint8] = self.mem[FB_BASE : FB_BASE + FB_SIZE]
+        self.fb_rgb: NDArray[np.uint8] = self.mem[FB_RGB_BASE : FB_RGB_BASE + FB_RGB_SIZE].reshape(
+            SCREEN_H, SCREEN_W, 3
+        )
         # Handles are created once: the arrays are never reallocated, only
         # modified in place, so the addresses stay valid for the object's life.
         self._h = (
@@ -149,11 +158,18 @@ class GameBoy:
         s[RTC_PRESENT] = 1 if cart.has_rtc else 0
         s[RTC_LATCH_PREV] = 0xFF  # a lone 0x01 write must not latch
         s[RAM_ENABLE] = 1 if cart.mbc == 0 else 0
-        if cart.cgb_only:
-            # CGB-only cartridges get a CGB's identity at boot and its double-speed mode.
+        if cart.cgb_supported:
+            # CGB-only and CGB-enhanced cartridges boot in CGB mode.
             s[CGB] = 1
+            s[SVBK] = 1
+            s[VBK] = 0
             s[R_A], s[R_F], s[R_B], s[R_C] = 0x11, 0x80, 0x00, 0x00
             s[R_D], s[R_E], s[R_H], s[R_L] = 0xFF, 0x56, 0x00, 0x0D
+            self.mem[BGP_PAL_BASE : BGP_PAL_BASE + 64 : 2] = 0xFF
+            self.mem[BGP_PAL_BASE + 1 : BGP_PAL_BASE + 64 : 2] = 0x7F
+            self.mem[OBP_PAL_BASE : OBP_PAL_BASE + 64 : 2] = 0xFF
+            self.mem[OBP_PAL_BASE + 1 : OBP_PAL_BASE + 64 : 2] = 0x7F
+            self.fb_rgb.fill(0xFF)
         mbc_update(s)
         s[APU_POWER] = 1
         self._audio_read = 0
@@ -229,10 +245,14 @@ class GameBoy:
         return self.fb.reshape(SCREEN_H, SCREEN_W)
 
     def rgb(self) -> NDArray[np.uint8]:
-        """Framebuffer as ``(144, 160, 3)`` RGB, via a 4-entry lookup table."""
+        """Framebuffer as ``(144, 160, 3)`` RGB."""
+        if self.s[CGB]:
+            return self.fb_rgb
         return PALETTE[self.shades()]
 
     def screen_hash(self) -> str:
+        if self.s[CGB]:
+            return hashlib.sha256(self.fb_rgb.tobytes()).hexdigest()
         return hashlib.sha256(self.fb.tobytes()).hexdigest()
 
     # ------------------------------------------------------------------ audio

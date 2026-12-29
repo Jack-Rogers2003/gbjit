@@ -13,9 +13,15 @@ from __future__ import annotations
 
 from ._jit import i64, jit, jit_inline
 from .state import (
+    BGP_PAL_BASE,
+    CGB,
     FB_BASE,
+    FB_RGB_BASE,
     FRAME_READY,
     FRAMES,
+    HDMA_ACTIVE,
+    HDMA_PENDING,
+    OBP_PAL_BASE,
     PPU_CLOCK,
     PPU_DRAW_DOT,
     PPU_M3LEN,
@@ -32,6 +38,7 @@ from .state import (
     PPU_WIN_X,
     SPR_LIST,
     STAT_LINE,
+    VRAM1_BASE,
     WIN_LINE,
 )
 
@@ -133,21 +140,116 @@ def lcd_on(m, s):
 
 
 @jit
-def _tile_color(m, map_base, map_y, map_x, unsigned):
+def _tile_color(m, map_base, map_y, map_x, unsigned, bank, x_flip, y_flip):
     row_addr = map_base + (map_y >> 3) * 32
     tile = i64(m[row_addr + ((map_x & 0xFF) >> 3)])
-    taddr = 0x8000 + tile * 16 if unsigned else 0x9000 + ((tile ^ 0x80) - 0x80) * 16
-    fine_y = map_y & 7
+    base = VRAM1_BASE if bank else 0x8000
+    taddr = base + tile * 16 if unsigned else base + 0x1000 + ((tile ^ 0x80) - 0x80) * 16
+    fine_y = (7 - (map_y & 7)) if y_flip else (map_y & 7)
     lo = i64(m[taddr + fine_y * 2])
     hi = i64(m[taddr + fine_y * 2 + 1])
-    sh = 7 - (map_x & 7)
+    sh = (map_x & 7) if x_flip else (7 - (map_x & 7))
     return (((hi >> sh) & 1) << 1) | ((lo >> sh) & 1)
+
+
+@jit
+def _write_cgb_rgb(m, idx, pal_base, pal_idx, color_idx):
+    p = pal_base + pal_idx * 8 + color_idx * 2
+    rgb555 = i64(m[p]) | (i64(m[p + 1]) << 8)
+    r5 = rgb555 & 0x1F
+    g5 = (rgb555 >> 5) & 0x1F
+    b5 = (rgb555 >> 10) & 0x1F
+    off = FB_RGB_BASE + idx * 3
+    m[off] = (r5 << 3) | (r5 >> 2)
+    m[off + 1] = (g5 << 3) | (g5 >> 2)
+    m[off + 2] = (b5 << 3) | (b5 >> 2)
+
+
+@jit
+def _emit_pixel_cgb(m, s, ly, x, lcdc):
+    """Render a single pixel ``x`` on scanline ``ly`` in CGB mode."""
+    unsigned = (lcdc & 0x10) != 0
+    bg_c = 0
+    bg_pal = 0
+    bg_prio = 0
+
+    use_win = False
+    if (lcdc & 0x20) != 0 and ly >= i64(m[0xFF4A]):
+        wx = i64(m[0xFF4B]) - 7
+        if s[PPU_WIN_ACTIVE] or x >= wx:
+            if s[PPU_WIN_ACTIVE] == 0:
+                s[PPU_WIN_ACTIVE] = 1
+                s[PPU_WIN_X] = x - wx
+            use_win = True
+
+    if use_win:
+        map_base = 0x9C00 if (lcdc & 0x40) else 0x9800
+        map_y = int(s[WIN_LINE])
+        map_x = int(s[PPU_WIN_X])
+        s[PPU_WIN_X] = map_x + 1
+    else:
+        map_base = 0x9C00 if (lcdc & 0x08) else 0x9800
+        map_y = (ly + i64(m[0xFF42])) & 0xFF
+        map_x = (x + i64(m[0xFF43])) & 0xFF
+
+    attr = i64(m[VRAM1_BASE + (map_base - 0x8000) + (map_y >> 3) * 32 + ((map_x & 0xFF) >> 3)])
+    bg_pal = attr & 7
+    bg_prio = (attr >> 7) & 1
+    bg_c = _tile_color(
+        m, map_base, map_y, map_x, unsigned, (attr >> 3) & 1, (attr & 0x20) != 0, (attr & 0x40) != 0
+    )
+
+    out_pal_base = BGP_PAL_BASE
+    out_pal = bg_pal
+    out_c = bg_c
+
+    if lcdc & 0x02:
+        n = int(s[PPU_NSPR])
+        if n > 0:
+            height = 16 if (lcdc & 0x04) else 8
+            for k in range(n):
+                oam = 0xFE00 + i64(m[SPR_LIST + k]) * 4
+                sx = i64(m[oam + 1]) - 8
+                if x < sx or x >= sx + 8:
+                    continue
+                sy = i64(m[oam]) - 16
+                row = ly - sy
+                if row < 0 or row >= height:
+                    continue
+                tile = i64(m[oam + 2])
+                sattr = i64(m[oam + 3])
+                if sattr & 0x40:
+                    row = height - 1 - row
+                if height == 16:
+                    tile &= 0xFE
+                tbase = VRAM1_BASE if (sattr & 0x08) else 0x8000
+                taddr = tbase + tile * 16 + row * 2
+                lo = i64(m[taddr])
+                hi = i64(m[taddr + 1])
+                bit = (x - sx) if (sattr & 0x20) else (7 - (x - sx))
+                sp_c = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1)
+                if sp_c == 0:
+                    continue
+                bg_wins = (lcdc & 0x01) != 0 and bg_c != 0 and (bg_prio != 0 or (sattr & 0x80) != 0)
+                if not bg_wins:
+                    out_pal_base = OBP_PAL_BASE
+                    out_pal = sattr & 7
+                    out_c = sp_c
+                break
+
+    idx = ly * 160 + x
+    m[FB_BASE + idx] = out_c
+    _write_cgb_rgb(m, idx, out_pal_base, out_pal, out_c)
 
 
 @jit
 def _emit_pixel(m, s, ly, x):
     """Render a single pixel ``x`` on scanline ``ly`` using live registers."""
     lcdc = i64(m[0xFF40])
+    if s[CGB]:
+        _emit_pixel_cgb(m, s, ly, x, lcdc)
+        return
+
     bgp = i64(m[0xFF47])
     unsigned = (lcdc & 0x10) != 0
 
@@ -168,13 +270,15 @@ def _emit_pixel(m, s, ly, x):
             map_base = 0x9C00 if (lcdc & 0x40) else 0x9800
             wl = int(s[WIN_LINE])
             wx_px = int(s[PPU_WIN_X])
-            bg_c = _tile_color(m, map_base, wl, wx_px, unsigned)
+            bg_c = _tile_color(m, map_base, wl, wx_px, unsigned, 0, False, False)
             s[PPU_WIN_X] = wx_px + 1
         else:
             scx = i64(m[0xFF43])
             scy = i64(m[0xFF42])
             map_base = 0x9C00 if (lcdc & 0x08) else 0x9800
-            bg_c = _tile_color(m, map_base, (ly + scy) & 0xFF, (x + scx) & 0xFF, unsigned)
+            bg_c = _tile_color(
+                m, map_base, (ly + scy) & 0xFF, (x + scx) & 0xFF, unsigned, 0, False, False
+            )
 
         shade = (bgp >> (bg_c * 2)) & 3
 
@@ -226,24 +330,26 @@ def _draw_until(m, s, target_clk, flush_all):
     while x < 160:
         if pen_rem > 0 and (i64(m[0xFF40]) & 0x02) != 0:
             scx = i64(m[0xFF43])
-            while spr_cur < nspr:
-                x_oam = i64(m[0xFE00 + i64(m[SPR_LIST + spr_cur]) * 4 + 1])
-                if x_oam - 8 > x:
-                    break
-                if x_oam < 168:
-                    tile = (x_oam - 8 + scx) >> 3
-                    if tile != last_tile:
-                        stall = 11 - min(5, (x_oam + scx) & 7)
-                        last_tile = tile
-                    else:
-                        stall = 6
-                    if spr_cur == 0:
-                        stall = max(0, stall - SPRITE_PENALTY_OFFSET)
-                    if stall > pen_rem:
-                        stall = pen_rem
-                    draw_dot += stall
-                    pen_rem -= stall
-                spr_cur += 1
+            for k in range(nspr):
+                if spr_cur & (1 << k):
+                    continue
+                x_oam = i64(m[0xFE00 + i64(m[SPR_LIST + k]) * 4 + 1])
+                if x_oam - 8 <= x:
+                    first_stall = spr_cur == 0
+                    spr_cur |= 1 << k
+                    if x_oam < 168:
+                        tile = (x_oam - 8 + scx) >> 3
+                        if tile != last_tile:
+                            stall = 11 - min(5, (x_oam + scx) & 7)
+                            last_tile = tile
+                        else:
+                            stall = 6
+                        if first_stall:
+                            stall = max(0, stall - SPRITE_PENALTY_OFFSET)
+                        if stall > pen_rem:
+                            stall = pen_rem
+                        draw_dot += stall
+                        pen_rem -= stall
 
         if not flush_all and target_clk < draw_dot:
             break
@@ -276,14 +382,15 @@ def _scan_sprites(m, s, ly, height):
             n += 1
             if n == 10:
                 break
-    for i in range(1, n):
-        v = i64(m[SPR_LIST + i])
-        kv = _sprite_key(m, v)
-        j = i - 1
-        while j >= 0 and _sprite_key(m, i64(m[SPR_LIST + j])) > kv:
-            m[SPR_LIST + j + 1] = m[SPR_LIST + j]
-            j -= 1
-        m[SPR_LIST + j + 1] = v
+    if s[CGB] == 0 or (i64(m[0xFF6C]) & 1) != 0:
+        for i in range(1, n):
+            v = i64(m[SPR_LIST + i])
+            kv = _sprite_key(m, v)
+            j = i - 1
+            while j >= 0 and _sprite_key(m, i64(m[SPR_LIST + j])) > kv:
+                m[SPR_LIST + j + 1] = m[SPR_LIST + j]
+                j -= 1
+            m[SPR_LIST + j + 1] = v
     return n
 
 
@@ -354,6 +461,8 @@ def ppu_advance(m, s):
         elif phase == P_DRAW:
             if s[PPU_WIN_ACTIVE]:
                 s[WIN_LINE] += 1
+            if s[HDMA_ACTIVE]:
+                s[HDMA_PENDING] = 1
             s[PPU_PHASE] = P_HBLANK
             s[PPU_MODE] = 0
         elif phase == P_HBLANK:
