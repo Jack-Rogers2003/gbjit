@@ -117,8 +117,15 @@ PPU_PHASE = 100  # which stretch of the 456-dot line the PPU is in (see ppu.py)
 PPU_NSPR = 102  # sprites selected for the current line (listed in SPR_LIST)
 PPU_M3LEN = 101  # length of the drawing phase of the current line
 PPU_VBLANK_M2 = 99  # set for the instant VBlank starts: STAT's mode-2 source also fires at line 144
+PPU_PIXEL = 103  # next pixel (0..160) to emit in mode 3
+PPU_DRAW_DOT = 104  # mode-3 dot at which PPU_PIXEL will be emitted
+PPU_WIN_ACTIVE = 105  # 1 once the window has triggered on the current line
+PPU_WIN_X = 106  # current X coordinate inside the window on this line
+PPU_SPR_CURSOR = 107  # next sprite index in SPR_LIST for mode-3 stall accounting
+PPU_SPR_LAST_TILE = 108  # last BG tile index that caused a sprite stall
+PPU_SPR_PEN_REM = 109  # remaining sprite penalty dots budgeted for this line
 
-STATE_SIZE = 104
+STATE_SIZE = 110
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
 AUDIO_RATE = 44100

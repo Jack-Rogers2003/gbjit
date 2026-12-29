@@ -184,3 +184,45 @@ def test_lcd_off_resets_ly_and_stops_frames(gb):
     gb.write(0xFF40, 0x91)
     gb.run_frames(2)
     assert gb.frames >= 2
+
+
+def test_midline_bgp_change_splits_scanline():
+    from gbjit import build_rom
+
+    # Wait for line 0 mode 3, let ~68 pixels render with BGP=0x00, then switch BGP=0xFF.
+    code = bytes(
+        [
+            0x3E,
+            0x00,
+            0xE0,
+            0x47,  # ld a, 0x00; ldh (BGP), a
+            0xF0,
+            0x44,
+            0xFE,
+            0x00,
+            0x20,
+            0xFA,  # wait LY == 0
+            0xF0,
+            0x41,
+            0xE6,
+            0x03,
+            0xFE,
+            0x03,
+            0x20,
+            0xF8,  # wait STAT mode == 3
+        ]
+        + [0x00] * 16  # 64 dots into mode 3
+        + [
+            0x3E,
+            0xFF,
+            0xE0,
+            0x47,  # ld a, 0xFF; ldh (BGP), a
+            0x18,
+            0xFE,  # jr $
+        ]
+    )
+    gb = GameBoy(build_rom(code))
+    gb.run_frame()
+    row = gb.shades()[0]
+    assert (row[:100] == 0).all()
+    assert (row[140:] == 3).all()
