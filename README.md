@@ -252,7 +252,7 @@ Each CPU read or write takes one machine cycle, and the timer, PPU and APU run i
 The first run compiles for tens of seconds. A program that does nothing visible for that long looks hung, and a window that stops handling events is flagged "not responding" by the operating system. The launcher therefore compiles in a *child process* (`python -c ...`): the parent only watches it, so it can animate a spinner and answer window events, and nothing competes with the compiler for the GIL. When the child finishes the cache is warm and the parent loads it in under a second. A marker file named after the source hash records "warm", so later runs skip all of this; `gbjit.ensure_compiled(on_tick)` exposes it for library users. Separately, profiling the compile showed that inlining the CPU's bus read/write helpers at every call site (about 30 per accessor) doubled the compile time *and* made the emulator roughly 70% slower on the same machine, so they are now ordinary calls: compile dropped from about 100 s to about 40 s on a slow machine, and the emulator got faster.
 
 **14. Parallel by construction.**
-`nogil=True` on every compiled function means emulator sessions on different threads can run concurrently. (`benchmarks/bench.py --threads N` measures the scaling on a multi-core machine.)
+`nogil=True` on every compiled function means emulator sessions on different threads can run concurrently. (`benchmarks/bench.py --all --threads 4 --llvm-summary` benchmarks DMG and CGB workloads, multi-thread scaling, and `core.run_frames` LLVM IR; see [docs/benchmarks.md](docs/benchmarks.md) for profiling and flamegraph notes.)
 
 **15. The same code is also an interpreter.**
 With `NUMBA_DISABLE_JIT=1` the core runs as plain Python, which gives an honest baseline for benchmarks and a core you can step through in a debugger (there is a VS Code launch configuration for it). A test asserts that the compiled and interpreted runs produce identical output, which also guards against numba integer-typing surprises.
@@ -310,11 +310,11 @@ Test ROMs are downloaded by a script and never committed.
 
 ## Continuous integration
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four jobs:
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs three parallel stages gated on lint:
 
 1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`, all via `uv run` against the committed `uv.lock`.
-2. **Unit tests** on Python 3.10, 3.11 and 3.12, with the compiled kernels cached between runs.
-3. **Hardware test ROMs**: downloads the community ROMs and runs them through `gbjit test` (the headless runner) and as pytest cases.
+2. **Test suite** on Python 3.10, 3.11 and 3.12: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite (with zero skipped tests) plus `gbjit test` on Python 3.12.
+3. **Benchmark report**: runs `benchmarks/bench.py --all --llvm-summary` across DMG and CGB workloads and publishes the Markdown table and LLVM IR summary to the job summary.
 4. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.
 
 ## Project layout

@@ -68,6 +68,29 @@ jobs:
         env:
           NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba-cache
 
+  benchmark:
+    name: Benchmark report (DMG & CGB)
+    runs-on: ubuntu-latest
+    needs: lint
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Cache compiled numba kernels
+        uses: actions/cache@v4
+        with:
+          path: .numba-cache
+          key: numba-${{ runner.os }}-3.12-${{ hashFiles('uv.lock', 'src/gbjit/**/*.py') }}
+      - run: uv sync --locked --all-extras
+      - name: Run DMG & CGB benchmark report
+        run: |
+          uv run python benchmarks/bench.py --all --frames 200 --baseline-frames 2 --threads 2 --llvm-summary | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba-cache
+
   container:
     name: Container image builds and serves
     runs-on: ubuntu-latest
