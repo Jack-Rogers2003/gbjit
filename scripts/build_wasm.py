@@ -37,7 +37,6 @@ def _patch_ir_for_wasm(ir: str) -> str:
 
     for line in ir.splitlines():
         if line.startswith("target datalayout"):
-            lines.append(f'target datalayout = "{WASM_DATALAYOUT}"')
             continue
         if line.startswith("target triple"):
             lines.append(f'target triple = "{WASM_TRIPLE}"')
@@ -99,12 +98,21 @@ define i32 @wasm_run_frame(
 """
     lines.append(wrapper)
     patched = "\n".join(lines)
-    # Normalize LLVM 19/20 IR attributes so Ubuntu's default LLVM 18 `llc` parses them cleanly.
+    # Normalize LLVM 19/20 IR attributes and 64-bit memset for wasm32 / LLVM 18+.
     patched = patched.replace(" nocreateundeforpoison", "")
     patched = patched.replace(" captures(none)", " nocapture")
     patched = re.sub(r" captures\([^)]*\)", "", patched)
     patched = re.sub(r" initializes\(\([^)]*\)(?:,\s*\([^)]*\))*\)", "", patched)
     patched = re.sub(r" range\(i\d+\s+-?\d+,\s*-?\d+\)", "", patched)
+    patched = patched.replace(
+        "declare void @llvm.memset.p0.i64(ptr writeonly nocapture, i8, i64, i1 immarg)",
+        "declare void @llvm.memset.p0.i32(ptr writeonly nocapture, i8, i32, i1 immarg)",
+    )
+    patched = re.sub(
+        r"@llvm\.memset\.p0\.i64\(([^,]+),\s*([^,]+),\s*i64\s+(\d+),\s*([^)]+)\)",
+        r"@llvm.memset.p0.i32(\1, \2, i32 \3, \4)",
+        patched,
+    )
     return patched
 
 
