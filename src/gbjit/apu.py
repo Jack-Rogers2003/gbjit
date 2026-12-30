@@ -36,6 +36,7 @@ from .state import (
     AUDIO_BASE,
     AUDIO_CAP,
     AUDIO_RATE,
+    CGB,
     CH1,
     CH2,
     CH3,
@@ -391,10 +392,10 @@ def _wave_corrupt(m, s):
 
 @jit
 def _wave_reachable(m, s):
-    """While channel 3 plays, the CPU can only reach the byte the channel is
-    about to fetch, and only in the few cycles before the fetch. Returns that
-    byte's index, or -1 when wave RAM is not reachable at this instant.
-    (Values calibrated against the dmg_sound wave-RAM test ROMs.)"""
+    """While channel 3 plays, DMG only exposes the byte about to be fetched
+    inside ``WAVE_WINDOW``; CGB always exposes the currently playing byte."""
+    if s[CGB]:
+        return (int(s[CH3 + W_POS]) >> 1) & 0xF
     if int(s[CH3 + W_TIMER]) <= WAVE_WINDOW:
         return ((int(s[CH3 + W_POS]) + 1) & 31) >> 1
     return -1
@@ -485,6 +486,11 @@ def _power_off(m, s):
     s[CH1 + SQ_VOL] = 0
     s[CH2 + SQ_VOL] = 0
     s[CH4 + N_VOL] = 0
+    if s[CGB]:
+        s[CH1 + SQ_LEN] = 0
+        s[CH2 + SQ_LEN] = 0
+        s[CH3 + W_LEN] = 0
+        s[CH4 + N_LEN] = 0
     s[APU_POWER] = 0
 
 
@@ -502,6 +508,8 @@ def apu_write(m, s, a, v):
             _power_off(m, s)
         return
     if not s[APU_POWER]:
+        if s[CGB]:
+            return
         # On the original hardware only the length counters stay writable.
         if a == 0xFF11:
             s[CH1 + SQ_LEN] = 64 - (v & 63)
@@ -547,11 +555,12 @@ def apu_write(m, s, a, v):
         m[a] = v & 0x47
         if _length_write(s, CH3 + W_ON, CH3 + W_LEN, 256, was, v):
             since_fetch = _wave_period(m) - int(s[CH3 + W_TIMER])
-            if s[CH3 + W_ON] and 0 <= since_fetch < WAVE_CORRUPT_WINDOW:
+            if (not s[CGB]) and s[CH3 + W_ON] and 0 <= since_fetch < WAVE_CORRUPT_WINDOW:
                 _wave_corrupt(m, s)
             s[CH3 + W_ON] = 1 if (i64(m[0xFF1A]) & 0x80) else 0
             freq = i64(m[0xFF1D]) | ((i64(m[0xFF1E]) & 7) << 8)
-            s[CH3 + W_TIMER] = (2048 - freq) * 2 + WAVE_TRIGGER_DELAY
+            delay = 6 if s[CGB] else WAVE_TRIGGER_DELAY
+            s[CH3 + W_TIMER] = (2048 - freq) * 2 + delay
             s[CH3 + W_POS] = 0
     elif a == 0xFF20:
         m[a] = v
