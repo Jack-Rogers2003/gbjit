@@ -144,8 +144,9 @@ DMA_PENDING = 122  # T-cycles until a newly written $FF46 transfer begins (8 -> 
 DMA_PENDING_SRC = 123  # source base address for the pending transfer
 TIMA_RELOADED = 124  # 1 during the M-cycle immediately following a TIMA reload
 SERIAL_BITS = 125  # remaining bits in an active internal-clock serial transfer
+PPU_WIN_PEN_REM = 126  # remaining pre-budgeted window 6-dot penalty on this line
 
-STATE_SIZE = 126
+STATE_SIZE = 127
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
 AUDIO_RATE = 44100
