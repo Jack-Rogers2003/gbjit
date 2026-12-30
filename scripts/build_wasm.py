@@ -1,12 +1,3 @@
-"""Compile gbjit's Numba-lowered ``core.run_frame`` LLVM IR to a standalone ``.wasm`` binary.
-
-Usage:
-    python scripts/build_wasm.py --out _site/core.wasm --layout _site/layout.json
-    python scripts/build_wasm.py --emit-obj build/core.o   # test IR -> wasm32 object only
-
-No ``.wasm`` binary needs to be checked into git; GitHub Pages CI builds it on deploy.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -24,7 +15,7 @@ os.environ.setdefault("NUMBA_CACHE_DIR", _CACHE_DIR.name)
 from gbjit import state  # noqa: E402
 from gbjit.romtools import build_rom  # noqa: E402
 
-WASM_DATALAYOUT = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20"
+WASM_DATALAYOUT = "e-m:e-p:32:32-p10:8:8-i64:64-n32:64-S128-ni:1:10:20"
 WASM_TRIPLE = "wasm32-unknown-unknown"
 
 
@@ -78,22 +69,22 @@ def _patch_ir_for_wasm(ir: str) -> str:
 define i32 @wasm_run_frame(
     i32 %hm, i32 %hrom, i32 %hram, i32 %hs, i32 %rom_n, i32 %ram_n
 ) local_unnamed_addr {{
-  %ret = alloca i64, align 8
-  %exc = alloca ptr, align 4
-  store ptr null, ptr %exc, align 4
-  %hm64 = zext i32 %hm to i64
-  %hrom64 = zext i32 %hrom to i64
-  %hram64 = zext i32 %hram to i64
-  %hs64 = zext i32 %hs to i64
-  %rn64 = zext i32 %rom_n to i64
-  %ramn64 = zext i32 %ram_n to i64
-  %rc = call i32 {run_frame_symbol}(
-      ptr %ret, ptr %exc,
-      i64 %hm64, i64 %hrom64, i64 %hram64, i64 %hs64, i64 %rn64, i64 %ramn64
-  )
-  %val = load i64, ptr %ret, align 8
-  %val32 = trunc i64 %val to i32
-  ret i32 %val32
+ %ret = alloca i64, align 8
+ %exc = alloca ptr, align 4
+ store ptr null, ptr %exc, align 4
+ %hm64 = zext i32 %hm to i64
+ %hrom64 = zext i32 %hrom to i64
+ %hram64 = zext i32 %hram to i64
+ %hs64 = zext i32 %hs to i64
+ %rn64 = zext i32 %rom_n to i64
+ %ramn64 = zext i32 %ram_n to i64
+ %rc = call i32 {run_frame_symbol}(
+     ptr %ret, ptr %exc,
+     i64 %hm64, i64 %hrom64, i64 %hram64, i64 %hs64, i64 %rn64, i64 %ramn64
+ )
+ %val = load i64, ptr %ret, align 8
+ %val32 = trunc i64 %val to i32
+ ret i32 %val32
 }}
 """
     lines.append(wrapper)
@@ -133,17 +124,39 @@ def emit_wasm_ir(out_ll: Path) -> str:
     return patched
 
 
-def compile_and_link_wasm(ll_path: Path, out_wasm: Path) -> None:
-    """Compile ``ll_path`` to ``wasm32`` object via ``llc`` and link via ``wasm-ld``."""
+def compile_wasm_object(ll_path: Path, obj_path: Path) -> None:
+    """Compile ``ll_path`` to a wasm32 object via ``llc``."""
     llc = shutil.which("llc")
-    wasm_ld = shutil.which("wasm-ld")
-    if llc is None or wasm_ld is None:
-        raise RuntimeError("llc and wasm-ld must be on PATH (e.g. `sudo apt-get install llvm lld`)")
-    obj_path = ll_path.with_suffix(".o")
+    if llc is None:
+        raise RuntimeError("llc must be on PATH (e.g. `sudo apt-get install llvm`)")
+
+    obj_path.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [llc, "-march=wasm32", "-filetype=obj", "-O3", "-o", str(obj_path), str(ll_path)],
+        [
+            llc,
+            "-march=wasm32",
+            "-filetype=obj",
+            # LLVM 21's wasm backend crashes in the O3 pipeline on this IR.
+            # Keep code generation unoptimized; the linker still performs its
+            # normal wasm-level optimization and dead-section elimination.
+            "-O0",
+            "-o",
+            str(obj_path),
+            str(ll_path),
+        ],
         check=True,
     )
+
+
+def compile_and_link_wasm(ll_path: Path, out_wasm: Path) -> None:
+    """Compile ``ll_path`` to ``wasm32`` object via ``llc`` and link via ``wasm-ld``."""
+    wasm_ld = shutil.which("wasm-ld")
+    if wasm_ld is None:
+        raise RuntimeError("wasm-ld must be on PATH (e.g. `sudo apt-get install lld`)")
+
+    obj_path = ll_path.with_suffix(".o")
+    compile_wasm_object(ll_path, obj_path)
+
     out_wasm.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
@@ -260,11 +273,19 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=Path("_site/core.wasm"))
     parser.add_argument("--layout", type=Path, default=Path("_site/layout.json"))
     parser.add_argument("--emit-ll", type=Path, help="only emit and verify the wasm32 LLVM IR")
+    parser.add_argument("--emit-obj", type=Path, help="only emit the wasm32 object file")
     args = parser.parse_args()
 
     if args.emit_ll:
         emit_wasm_ir(args.emit_ll)
         export_layout(args.layout)
+        return
+
+    if args.emit_obj:
+        with tempfile.TemporaryDirectory() as tmp:
+            ll_path = Path(tmp) / "core.ll"
+            emit_wasm_ir(ll_path)
+            compile_wasm_object(ll_path, args.emit_obj)
         return
 
     with tempfile.TemporaryDirectory() as tmp:
