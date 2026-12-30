@@ -66,7 +66,7 @@ def warmup() -> float:
     return time.perf_counter() - start
 
 
-def build_workload_rom() -> bytes:
+def build_workload_rom(*, cgb_only: bool = False) -> bytes:
     """A synthetic ROM that loops over ALU ops and RAM writes with the LCD on.
 
     Used by the benchmark when no real ROM is supplied. The loop keeps HL
@@ -90,7 +90,7 @@ def build_workload_rom() -> bytes:
             0x18, 0xEF,        #       jr loop
         ]
     )  # fmt: skip
-    return build_rom(code, title="WORKLOAD")
+    return build_rom(code, title="WORKLOAD_CGB" if cgb_only else "WORKLOAD", cgb_only=cgb_only)
 
 
 def build_serial_rom(message: bytes) -> bytes:
