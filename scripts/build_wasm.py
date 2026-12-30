@@ -64,8 +64,8 @@ def _patch_ir_for_wasm(ir: str) -> str:
     if run_frame_symbol is None:
         raise RuntimeError("Could not locate run_frame symbol in Numba LLVM IR")
 
-    # wasm32 pointers are 32-bit. Pass them through the wrapper as i32,
-    # rather than widening them to i64 and converting them back to pointers.
+    # Keep the Numba-generated run_frame ABI unchanged: its integer arguments
+    # are i64, including the arguments that are converted to pointers.
     wrapper = f"""
 define i32 @wasm_run_frame(
     i32 %hm, i32 %hrom, i32 %hram, i32 %hs, i32 %rom_n, i32 %ram_n
@@ -73,11 +73,15 @@ define i32 @wasm_run_frame(
  %ret = alloca i64, align 8
  %exc = alloca ptr, align 4
  store ptr null, ptr %exc, align 4
+ %hm64 = zext i32 %hm to i64
+ %hrom64 = zext i32 %hrom to i64
+ %hram64 = zext i32 %hram to i64
+ %hs64 = zext i32 %hs to i64
  %rn64 = zext i32 %rom_n to i64
  %ramn64 = zext i32 %ram_n to i64
  %rc = call i32 {run_frame_symbol}(
      ptr %ret, ptr %exc,
-     i32 %hm, i32 %hrom, i32 %hram, i32 %hs, i64 %rn64, i64 %ramn64
+     i64 %hm64, i64 %hrom64, i64 %hram64, i64 %hs64, i64 %rn64, i64 %ramn64
  )
  %val = load i64, ptr %ret, align 8
  %val32 = trunc i64 %val to i32
@@ -87,12 +91,29 @@ define i32 @wasm_run_frame(
     lines.append(wrapper)
     patched = "\n".join(lines)
 
-    patched = re.sub(r'\s+"(?:target-cpu|target-features|tune-cpu)"="[^"]*"', "", patched)
+    # Convert common globals to internal linkage for the WebAssembly target.
+    patched = re.sub(
+        r"(?m)^(@[^=\n]+ = )common\b",
+        r"\1internal",
+        patched,
+    )
+
+    # Normalize LLVM attributes and 64-bit memset for wasm32 / LLVM 18+.
+    patched = re.sub(
+        r'\s+"(?:target-cpu|target-features|tune-cpu)"="[^"]*"',
+        "",
+        patched,
+    )
     patched = patched.replace(" nocreateundeforpoison", "")
     patched = patched.replace(" captures(none)", " nocapture")
     patched = re.sub(r" captures\([^)]*\)", "", patched)
-    patched = re.sub(r" initializes\(\([^)]*\)(?:,\s*\([^)]*\))*\)", "", patched)
+    patched = re.sub(
+        r" initializes\(\([^)]*\)(?:,\s*\([^)]*\))*\)",
+        "",
+        patched,
+    )
     patched = re.sub(r" range\(i\d+\s+-?\d+,\s*-?\d+\)", "", patched)
+
     patched = patched.replace(
         "declare void @llvm.memset.p0.i64(ptr writeonly nocapture, i8, i64, i1 immarg)",
         "declare void @llvm.memset.p0.i32(ptr writeonly nocapture, i8, i32, i1 immarg)",
@@ -102,6 +123,7 @@ define i32 @wasm_run_frame(
         r"@llvm.memset.p0.i32(\1, \2, i32 \3, \4)",
         patched,
     )
+
     return patched
 
 
@@ -117,6 +139,7 @@ def emit_wasm_ir(out_ll: Path) -> str:
     patched = _patch_ir_for_wasm(ir)
     mod = llvm.parse_assembly(patched)
     mod.verify()
+
     out_ll.parent.mkdir(parents=True, exist_ok=True)
     out_ll.write_text(patched, encoding="utf-8")
     return patched
@@ -129,6 +152,7 @@ def compile_wasm_object(ll_path: Path, obj_path: Path) -> None:
         raise RuntimeError("llc must be on PATH (e.g. `sudo apt-get install llvm`)")
 
     obj_path.parent.mkdir(parents=True, exist_ok=True)
+
     try:
         subprocess.run(
             [
@@ -178,30 +202,40 @@ def compile_and_link_wasm(ll_path: Path, out_wasm: Path) -> None:
 
 def build_demo_rom() -> list[int]:
     """Tiny interactive DMG demo ROM: scrolling gradient + D-pad movable sprite."""
+    # Simple 8x8 tile (solid + border) at $8010, OAM sprite 0 at ($FE00..$FE03),
+    # reads joypad ($FF00) on VBlank and updates SCX/SCY + sprite X/Y.
     code = bytes(
         [
-            0xF3,
-            0x3E, 0x00, 0xE0, 0x40,
-            0x21, 0x10, 0x80,
-            0x06, 0x08,
+            0xF3,  # di
+            0x3E, 0x00, 0xE0, 0x40,  # ldh (LCDC),a (off)
+            # Fill tile 1 at $8010..$801F with a 16-byte checkerboard/box
+            0x21, 0x10, 0x80,  # ld hl,$8010
+            0x06, 0x08,  # ld b,8
             0x3E, 0xFF, 0x22, 0x3E, 0x81, 0x22, 0x05, 0x20, 0xF7,
+            # Write tile 1 into BG map ($9800..$9BFF) in a diagonal pattern
             0x21, 0x00, 0x98,
-            0x0E, 0x00,
-            0x79, 0xE6, 0x01, 0x22, 0x0C,
-            0x7C, 0xFE, 0x9C, 0x20, 0xF5,
+            0x0E, 0x00,  # ld c,0
+            0x79, 0xE6, 0x01, 0x22, 0x0C,  # loop: a=c&1; (hl+)=a; c++
+            0x7C, 0xFE, 0x9C, 0x20, 0xF5,  # while h != $9C
+            # Place sprite 0 at (Y=80, X=84, tile=1, attr=0)
             0x21, 0x00, 0xFE,
             0x3E, 80, 0x22, 0x3E, 84, 0x22, 0x3E, 0x01, 0x22, 0x3E, 0x00, 0x22,
+            # Set palettes BGP=$E4, OBP0=$E4, LCDC=$93 (LCD on, BG+OBJ on, unsigned)
             0x3E, 0xE4, 0xE0, 0x47, 0xE0, 0x48,
             0x3E, 0x93, 0xE0, 0x40,
+            # Main frame loop: wait for LY==144
             0xF0, 0x44, 0xFE, 144, 0x20, 0xFA,
+            # Scroll SCX gently
             0xF0, 0x43, 0x3C, 0xE0, 0x43,
+            # Read D-pad ($FF00 = $20)
             0x3E, 0x20, 0xE0, 0x00, 0xF0, 0x00, 0x2F, 0x47,
-            0xCB, 0x40, 0x28, 0x04, 0xFA, 0x01, 0xFE, 0x3C, 0xEA, 0x01, 0xFE,
-            0xCB, 0x48, 0x28, 0x04, 0xFA, 0x01, 0xFE, 0x3D, 0xEA, 0x01, 0xFE,
-            0xCB, 0x50, 0x28, 0x04, 0xFA, 0x00, 0xFE, 0x3D, 0xEA, 0x00, 0xFE,
-            0xCB, 0x58, 0x28, 0x04, 0xFA, 0x00, 0xFE, 0x3C, 0xEA, 0x00, 0xFE,
+            0xCB, 0x40, 0x28, 0x04, 0xFA, 0x01, 0xFE, 0x3C, 0xEA, 0x01, 0xFE,  # right
+            0xCB, 0x48, 0x28, 0x04, 0xFA, 0x01, 0xFE, 0x3D, 0xEA, 0x01, 0xFE,  # left
+            0xCB, 0x50, 0x28, 0x04, 0xFA, 0x00, 0xFE, 0x3D, 0xEA, 0x00, 0xFE,  # up
+            0xCB, 0x58, 0x28, 0x04, 0xFA, 0x00, 0xFE, 0x3C, 0xEA, 0x00, 0xFE,  # down
+            # Wait for LY != 144 before next frame
             0xF0, 0x44, 0xFE, 144, 0x28, 0xFA,
-            0x18, 0xCB,
+            0x18, 0xCB,  # jr main loop
         ]
     )  # fmt: skip
     return list(build_rom(code, title="GBJIT_DEMO"))
@@ -262,8 +296,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("_site/core.wasm"))
     parser.add_argument("--layout", type=Path, default=Path("_site/layout.json"))
-    parser.add_argument("--emit-ll", type=Path, help="only emit and verify the wasm32 LLVM IR")
-    parser.add_argument("--emit-obj", type=Path, help="only emit the wasm32 object file")
+    parser.add_argument(
+        "--emit-ll",
+        type=Path,
+        help="only emit and verify the wasm32 LLVM IR",
+    )
+    parser.add_argument(
+        "--emit-obj",
+        type=Path,
+        help="only emit the wasm32 object file",
+    )
     args = parser.parse_args()
 
     if args.emit_ll:
@@ -282,6 +324,7 @@ def main() -> None:
         ll_path = Path(tmp) / "core.ll"
         emit_wasm_ir(ll_path)
         compile_and_link_wasm(ll_path, args.out)
+
     export_layout(args.layout)
 
 
