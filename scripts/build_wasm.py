@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -97,7 +98,14 @@ define i32 @wasm_run_frame(
 }}
 """
     lines.append(wrapper)
-    return "\n".join(lines)
+    patched = "\n".join(lines)
+    # Normalize LLVM 19/20 IR attributes so Ubuntu's default LLVM 18 `llc` parses them cleanly.
+    patched = patched.replace(" nocreateundeforpoison", "")
+    patched = patched.replace(" captures(none)", " nocapture")
+    patched = re.sub(r" captures\([^)]*\)", "", patched)
+    patched = re.sub(r" initializes\(\([^)]*\)(?:,\s*\([^)]*\))*\)", "", patched)
+    patched = re.sub(r" range\(i\d+\s+-?\d+,\s*-?\d+\)", "", patched)
+    return patched
 
 
 def emit_wasm_ir(out_ll: Path) -> str:
