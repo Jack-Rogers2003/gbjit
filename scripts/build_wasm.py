@@ -15,7 +15,7 @@ os.environ.setdefault("NUMBA_CACHE_DIR", _CACHE_DIR.name)
 from gbjit import state  # noqa: E402
 from gbjit.romtools import build_rom  # noqa: E402
 
-WASM_DATALAYOUT = "e-m:e-p:32:32-p10:8:8-i64:64-n32:64-S128-ni:1:10:20"
+WASM_DATALAYOUT = "e-m:e-p:32:32-i64:64-n32:64-S128"
 WASM_TRIPLE = "wasm32-unknown-unknown"
 
 
@@ -137,9 +137,6 @@ def compile_wasm_object(ll_path: Path, obj_path: Path) -> None:
             llc,
             "-march=wasm32",
             "-filetype=obj",
-            # LLVM 21's wasm backend crashes in the O3 pipeline on this IR.
-            # Keep code generation unoptimized; the linker still performs its
-            # normal wasm-level optimization and dead-section elimination.
             "-O0",
             "-o",
             str(obj_path),
