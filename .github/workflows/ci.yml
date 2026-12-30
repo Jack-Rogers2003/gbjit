@@ -108,7 +108,7 @@ jobs:
       - name: Compile and link core.wasm
         run: uv run python scripts/build_wasm.py --out /tmp/core.wasm --layout /tmp/layout.json
       - name: Upload failing LLVM IR
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: failing-llvm-ir
