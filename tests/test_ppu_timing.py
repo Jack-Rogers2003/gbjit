@@ -6,7 +6,7 @@ import pytest
 
 from gbjit import GameBoy, build_rom
 from gbjit.ppu import P_DRAW, P_HBLANK, P_OAM, ppu_set_next
-from gbjit.state import PPU_CLOCK, PPU_M3LEN, PPU_PHASE
+from gbjit.state import PPU_CLOCK, PPU_M3LEN, PPU_PHASE, PPU_PIXEL
 
 NOPS = b"\x00" * 64 + b"\x18\xfe"
 
@@ -185,6 +185,43 @@ def test_sprites_do_not_lengthen_mode_3_when_disabled():
     place_sprites(gb, 20, [0] * 5)
     lcd_on(gb, 0x91)  # LCDC bit 1 clear
     assert mode3_length(gb, 20) == 172
+
+
+@pytest.mark.parametrize(
+    ("lcdc", "wy", "wx", "line", "expected"),
+    [
+        (0xB1, 20, 7, 20, 178),  # window active at x=0: +6 dots
+        (0xB1, 20, 166, 20, 178),  # window active at x=159: +6 dots
+        (0xB1, 20, 167, 20, 172),  # WX >= 167 is off-screen: no penalty
+        (0xB1, 21, 7, 20, 172),  # LY < WY: no penalty
+        (0x91, 20, 7, 20, 172),  # LCDC bit 5 clear: no penalty
+        (0xB0, 20, 7, 20, 172),  # DMG with BG/Win bit 0 clear: no penalty
+    ],
+)
+def test_mode_3_length_grows_by_6_dots_when_window_triggers(lcdc, wy, wx, line, expected):
+    gb = machine()
+    gb.write(0xFF4A, wy)
+    gb.write(0xFF4B, wx)
+    lcd_on(gb, lcdc)
+    assert mode3_length(gb, line) == expected
+
+
+def test_window_6_dot_penalty_delays_subsequent_pixel_emission():
+    gb = machine()
+    gb.write(0xFF4A, 20)
+    gb.write(0xFF4B, 7 + 10)  # triggers at x=10
+    lcd_on(gb, 0xB1)
+    mode3_length(gb, 20)
+    # Advance to dot 12 + 10 = 22 (pixel 10 should not be emitted yet because of +6 stall).
+    while gb.s[PPU_CLOCK] < 22:
+        gb.cpu_only_step()
+        gb.set_reg("PC", 0x0150)
+    assert gb.s[PPU_PIXEL] == 10
+    # At dot 28 (12 + 10 + 6), pixel 10 is emitted.
+    while gb.s[PPU_CLOCK] < 28:
+        gb.cpu_only_step()
+        gb.set_reg("PC", 0x0150)
+    assert gb.s[PPU_PIXEL] >= 11
 
 
 def test_stat_mode_2_source_also_fires_when_vblank_starts():
