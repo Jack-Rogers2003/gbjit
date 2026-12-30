@@ -15,7 +15,7 @@ os.environ.setdefault("NUMBA_CACHE_DIR", _CACHE_DIR.name)
 from gbjit import state  # noqa: E402
 from gbjit.romtools import build_rom  # noqa: E402
 
-WASM_DATALAYOUT = "e-m:e-p:32:32-i64:64-n32:64-S128"
+WASM_DATALAYOUT = "e-m:e-p:32:32-p10:8:8-i64:64-n32:64-S128-ni:1:10:20"
 WASM_TRIPLE = "wasm32-unknown-unknown"
 
 
@@ -91,6 +91,9 @@ define i32 @wasm_run_frame(
     lines.append(wrapper)
     patched = "\n".join(lines)
     # Normalize LLVM 19/20 IR attributes and 64-bit memset for wasm32 / LLVM 18+.
+    # The IR was produced for the host CPU. Host CPU/features are not valid
+    # when retargeting it to wasm32 and can trigger LLVM backend failures.
+    patched = re.sub(r'\s+"(?:target-cpu|target-features|tune-cpu)"="[^"]*"', "", patched)
     patched = patched.replace(" nocreateundeforpoison", "")
     patched = patched.replace(" captures(none)", " nocapture")
     patched = re.sub(r" captures\([^)]*\)", "", patched)
@@ -132,18 +135,24 @@ def compile_wasm_object(ll_path: Path, obj_path: Path) -> None:
         raise RuntimeError("llc must be on PATH (e.g. `sudo apt-get install llvm`)")
 
     obj_path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            llc,
-            "-march=wasm32",
-            "-filetype=obj",
-            "-O0",
-            "-o",
-            str(obj_path),
-            str(ll_path),
-        ],
-        check=True,
-    )
+    try:
+        subprocess.run(
+            [
+                llc,
+                "-march=wasm32",
+                "-filetype=obj",
+                "-O0",
+                "-o",
+                str(obj_path),
+                str(ll_path),
+            ],
+            check=True,
+        )
+    except subprocess.CalledProcessError:
+        # Keep the exact IR that caused a backend failure for reproducibility.
+        failed_ir = Path("/tmp/core.failed.ll")
+        shutil.copy2(ll_path, failed_ir)
+        raise RuntimeError(f"llc failed; reproducing input preserved at {failed_ir}") from None
 
 
 def compile_and_link_wasm(ll_path: Path, out_wasm: Path) -> None:
