@@ -21,7 +21,8 @@ WASM_TRIPLE = "wasm32-unknown-unknown"
 
 def _patch_ir_for_wasm(ir: str) -> str:
     """Strip Python/NRT host wrappers and retarget Numba LLVM IR for ``wasm32``."""
-    lines: list[str] = []
+    # Use the wasm32 layout explicitly; the source module is lowered on the host.
+    lines: list[str] = [f'target datalayout = "{WASM_DATALAYOUT}"']
     skip_fn = False
     keep_brace = False
     run_frame_symbol: str | None = None
