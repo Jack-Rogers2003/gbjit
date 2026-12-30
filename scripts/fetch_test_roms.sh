@@ -21,14 +21,19 @@ for rom in \
 done
 fetch "cpu_instrs/cpu_instrs.gb"
 fetch "instr_timing/instr_timing.gb"
-# dmg-acid2 (PPU accuracy) is published as a release asset.
+# dmg-acid2 and cgb-acid2 (PPU accuracy) are published as release assets.
 if [[ ! -s "$DEST/dmg-acid2.gb" ]]; then
   echo "fetching dmg-acid2"
   curl -fsSL "https://github.com/mattcurrie/dmg-acid2/releases/download/v1.0/dmg-acid2.gb" \
     -o "$DEST/dmg-acid2.gb"
 fi
+if [[ ! -s "$DEST/cgb-acid2.gbc" ]]; then
+  echo "fetching cgb-acid2"
+  curl -fsSL "https://github.com/mattcurrie/cgb-acid2/releases/download/v1.1/cgb-acid2.gbc" \
+    -o "$DEST/cgb-acid2.gbc"
+fi
 # Sound accuracy ROMs go in their own folder (their file names overlap cpu_instrs).
-mkdir -p "$DEST/dmg_sound"
+mkdir -p "$DEST/dmg_sound" "$DEST/cgb_sound"
 for rom in 01-registers 02-len%20ctr 03-trigger 04-sweep 05-sweep%20details \
   06-overflow%20on%20trigger 07-len%20sweep%20period%20sync 08-len%20ctr%20during%20power \
   09-wave%20read%20while%20on 10-wave%20trigger%20while%20on 11-regs%20after%20power \
@@ -37,6 +42,16 @@ for rom in 01-registers 02-len%20ctr 03-trigger 04-sweep 05-sweep%20details \
   if [[ ! -s "$out" ]]; then
     echo "fetching dmg_sound/$rom"
     curl -fsSL "$BASE/dmg_sound/rom_singles/$rom.gb" -o "$out"
+  fi
+done
+for rom in 01-registers 02-len%20ctr 03-trigger 04-sweep 05-sweep%20details \
+  06-overflow%20on%20trigger 07-len%20sweep%20period%20sync 08-len%20ctr%20during%20power \
+  09-wave%20read%20while%20on 10-wave%20trigger%20while%20on 11-regs%20after%20power \
+  12-wave; do
+  out="$DEST/cgb_sound/$(echo "$rom" | sed 's/%20/_/g').gb"
+  if [[ ! -s "$out" ]]; then
+    echo "fetching cgb_sound/$rom"
+    curl -fsSL "$BASE/cgb_sound/rom_singles/$rom.gb" -o "$out"
   fi
 done
 # Memory-access timing ROMs (mem_timing reports over serial, mem_timing-2 on screen).

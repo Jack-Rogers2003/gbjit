@@ -6,6 +6,8 @@ when the ROMs are not present.
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from conftest import ROM_DIR
@@ -38,6 +40,7 @@ def test_instr_timing():
 # produced by an emulator whose output is pixel-identical to the reference
 # image published with the test ROM.
 ACID2_SCREEN_SHA256 = "f844ea760a6f1fe137f7f992c7ab1c72d34c7fcd3a807b4174a78eb04a32a458"
+CGB_ACID2_RGB_SHA256 = "df86492849e620d0cd2d421013795997d083ddc2a1ef216b44bf6b9b2f603803"
 
 
 @pytest.mark.blargg
@@ -47,6 +50,18 @@ def test_dmg_acid2_matches_reference_screen():
     gb = GameBoy((ROM_DIR / "dmg-acid2.gb").read_bytes())
     gb.run_frames(60)
     assert gb.screen_hash() == ACID2_SCREEN_SHA256
+
+
+@pytest.mark.blargg
+def test_cgb_acid2_matches_reference_screen():
+    from gbjit import GameBoy
+
+    path = ROM_DIR / "cgb-acid2.gbc"
+    if not path.exists():
+        pytest.skip("run scripts/fetch_test_roms.sh to download cgb-acid2")
+    gb = GameBoy(path.read_bytes())
+    gb.run_frames(60)
+    assert hashlib.sha256(gb.fb_rgb.tobytes()).hexdigest() == CGB_ACID2_RGB_SHA256
 
 
 # The dmg_sound ROMs show their verdict on screen only (nothing on the serial
@@ -69,6 +84,22 @@ SOUND_PASSED_SCREENS = {
 }
 
 
+CGB_SOUND_PASSED_SCREENS = {
+    "01-registers": "889a65d03aafcb1eaf083cc5c427d52131df4ea5f94b18696e4e0ba22c761980",
+    "02-len_ctr": "fe526b2e378dba4ce9b8b840badcc38cc97dc624400ab78274d51e25754e1b03",
+    "03-trigger": "d91b281e25a0dbfd4e99d65a3f85a02af6890f895a524fe8fa3ee1082a6fcac9",
+    "04-sweep": "71a290cd6ddb153346161d61a4df49d81ea5891d730e9984d3a19f0cafbe1325",
+    "05-sweep_details": "c6bab1edd188870cd45c9b66938a9544a1b48f94cc81ea4759feb674c2a37c6a",
+    "06-overflow_on_trigger": "ab0917bbc7bb37e7391ee4d8ca6f081973efb96ddbd9b8348d5386a2f965dd5c",
+    "07-len_sweep_period_sync": "369d16a00aa27bcbfc14005afeb534cfe8a26217686aa1762f93977344168947",
+    "08-len_ctr_during_power": "17c56954d6ac6c9ac2d7af2da86f558dc6c32dd1ed6a32e415c278b73ba25956",
+    "09-wave_read_while_on": "c9f99894d01beee8ffbc46469391fc4add81bbb8786945ac6779a74296b1afdc",
+    "10-wave_trigger_while_on": "6b34336ec27338140b0ac33d3d4bb936bf966ced21aade77076853f9e4552ab7",
+    "11-regs_after_power": "be757e3af99787512f4a5c1701c75750781689f8c013cd9d3743b2f9ce76e585",
+    "12-wave": "560fd13e9ce1ebe567a96a357e8dc721711b1a7ae17d01105ba9089dee2a6bb1",
+}
+
+
 @pytest.mark.blargg
 @pytest.mark.parametrize("name", sorted(SOUND_PASSED_SCREENS))
 def test_dmg_sound(name):
@@ -80,6 +111,19 @@ def test_dmg_sound(name):
     gb = GameBoy(path.read_bytes())
     gb.run_frames(1500)
     assert gb.screen_hash() == SOUND_PASSED_SCREENS[name]
+
+
+@pytest.mark.blargg
+@pytest.mark.parametrize("name", sorted(CGB_SOUND_PASSED_SCREENS))
+def test_cgb_sound(name):
+    from gbjit import GameBoy
+
+    path = ROM_DIR / "cgb_sound" / f"{name}.gb"
+    if not path.exists():
+        pytest.skip("run scripts/fetch_test_roms.sh to download the sound ROMs")
+    gb = GameBoy(path.read_bytes())
+    gb.run_frames(1500)
+    assert gb.screen_hash() == CGB_SOUND_PASSED_SCREENS[name]
 
 
 # --- memory access timing -----------------------------------------------------
