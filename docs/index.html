@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>gbjit — Numba-to-WASM Game Boy Emulator</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1117;
+      --card: #181c24;
+      --border: #2a3140;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --ok: #3fb950;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    .shell {
+      width: 100%;
+      max-width: 560px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.75rem;
+      margin-bottom: 0.9rem;
+    }
+    h1 { font-size: 1.15rem; margin: 0; }
+    .meta { font-size: 0.82rem; color: var(--muted); }
+    .screen-wrap {
+      background: #081820;
+      border: 2px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      aspect-ratio: 160 / 144;
+      display: grid;
+      place-items: center;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      display: block;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.9rem;
+      align-items: center;
+    }
+    button, .file-btn {
+      background: #21262d;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    button:hover, .file-btn:hover { border-color: var(--accent); }
+    button.primary { background: #1f6feb; border-color: #388bfd; }
+    .file-btn input { display: none; }
+    .pad {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 1rem;
+      gap: 1rem;
+      user-select: none;
+    }
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 38px);
+      grid-template-rows: repeat(3, 38px);
+      gap: 4px;
+    }
+    .dpad button, .ab button, .sys button {
+      padding: 0;
+      display: grid;
+      place-items: center;
+      font-weight: 600;
+    }
+    .dpad .empty { visibility: hidden; }
+    .ab { display: flex; gap: 0.6rem; }
+    .ab button { width: 46px; height: 46px; border-radius: 50%; }
+    .sys { display: flex; gap: 0.5rem; }
+    .sys button { padding: 0.35rem 0.65rem; font-size: 0.75rem; }
+    .status {
+      margin-top: 0.75rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }
+    .status strong { color: var(--ok); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <h1>gbjit <span class="meta">Numba LLVM IR → WebAssembly</span></h1>
+      <span class="meta" id="fps">loading…</span>
+    </header>
+
+    <div class="screen-wrap">
+      <canvas id="screen" width="160" height="144"></canvas>
+    </div>
+
+    <div class="toolbar">
+      <button class="primary" id="btn-demo">Built-in Demo</button>
+      <label class="file-btn">Load .gb / .gbc<input type="file" id="rom-file" accept=".gb,.gbc" /></label>
+      <button id="btn-audio">Audio: Off</button>
+      <button id="btn-reset">Reset</button>
+    </div>
+
+    <div class="pad">
+      <div class="dpad">
+        <span class="empty"></span>
+        <button data-btn="up">▲</button>
+        <span class="empty"></span>
+        <button data-btn="left">◀</button>
+        <span class="empty"></span>
+        <button data-btn="right">▶</button>
+        <span class="empty"></span>
+        <button data-btn="down">▼</button>
+        <span class="empty"></span>
+      </div>
+      <div class="sys">
+        <button data-btn="select">SELECT</button>
+        <button data-btn="start">START</button>
+      </div>
+      <div class="ab">
+        <button data-btn="b">B</button>
+        <button data-btn="a">A</button>
+      </div>
+    </div>
+
+    <div class="status">
+      <span id="rom-name">Initializing WASM…</span>
+      <span>Keys: Arrows/WASD · Z=B · X=A · Enter=Start · Shift=Select</span>
+    </div>
+  </main>
+
+  <script>
+    const DMG_PALETTE = [
+      [0xe0, 0xf8, 0xd0],
+      [0x88, 0xc0, 0x70],
+      [0x34, 0x68, 0x56],
+      [0x08, 0x18, 0x20],
+    ];
+    const POST_BOOT_IO = {
+      0xff00: 0xcf, 0xff02: 0x7e, 0xff07: 0xf8, 0xff0f: 0xe1, 0xff10: 0x80,
+      0xff11: 0xbf, 0xff12: 0xf3, 0xff14: 0xbf, 0xff16: 0x3f, 0xff19: 0xbf,
+      0xff1a: 0x7f, 0xff1b: 0xff, 0xff1c: 0x9f, 0xff1e: 0xbf, 0xff20: 0xff,
+      0xff23: 0xbf, 0xff24: 0x77, 0xff25: 0xf3, 0xff26: 0xf1, 0xff40: 0x91,
+      0xff47: 0xfc, 0xff48: 0xff, 0xff49: 0xff,
+    };
+    const KEY_MAP = {
+      ArrowRight: "right", KeyD: "right",
+      ArrowLeft: "left", KeyA: "left",
+      ArrowUp: "up", KeyW: "up",
+      ArrowDown: "down", KeyS: "down",
+      KeyX: "a", KeyZ: "b",
+      ShiftLeft: "select", ShiftRight: "select",
+      Enter: "start",
+    };
+
+    const canvas = document.getElementById("screen");
+    const ctx = canvas.getContext("2d");
+    const imgData = ctx.createImageData(160, 144);
+    const fpsEl = document.getElementById("fps");
+    const romNameEl = document.getElementById("rom-name");
+
+    let L = null;
+    let wasm = null;
+    let memPtr = 0, statePtr = 0, romPtr = 0, ramPtr = 0;
+    let romLen = 0, ramLen = 0;
+    let activeRom = null;
+    let audioCtx = null, audioNode = null, audioReadPos = 0;
+    const audioQueue = [];
+
+    function parseCartridge(bytes) {
+      const cgbFlag = bytes[0x143] || 0;
+      const cgb = (cgbFlag & 0x80) !== 0;
+      const type = bytes[0x147] || 0;
+      let mbc = 0;
+      if (type >= 1 && type <= 3) mbc = 1;
+      else if (type >= 0x0f && type <= 0x13) mbc = 3;
+      else if (type >= 0x19 && type <= 0x1e) mbc = 5;
+      const romBanks = Math.max(2, 2 << (bytes[0x148] || 0));
+      const ramSizes = [0, 0x800, 0x2000, 0x8000, 0x20000, 0x10000];
+      const ramSize = Math.max(1, ramSizes[bytes[0x149] || 0] || 0);
+      return { cgb, mbc, romBanks, ramSize };
+    }
+
+    function loadRom(bytes, label) {
+      activeRom = bytes;
+      const cart = parseCartridge(bytes);
+      const paddedRomSize = cart.romBanks * 0x4000;
+      const needBytes = 1048576 + L.MEM_SIZE + L.STATE_SIZE * 8 + paddedRomSize + cart.ramSize + 64;
+      const curBytes = wasm.exports.memory.buffer.byteLength;
+      if (needBytes > curBytes) {
+        wasm.exports.memory.grow(Math.ceil((needBytes - curBytes) / 65536));
+      }
+
+      const buf = wasm.exports.memory.buffer;
+      memPtr = 1048576;
+      statePtr = memPtr + L.MEM_SIZE;
+      // Align statePtr to 8 bytes
+      statePtr = (statePtr + 7) & ~7;
+      romPtr = statePtr + L.STATE_SIZE * 8;
+      ramPtr = romPtr + paddedRomSize;
+      romLen = paddedRomSize;
+      ramLen = cart.ramSize;
+
+      const mem = new Uint8Array(buf, memPtr, L.MEM_SIZE);
+      const s = new BigInt64Array(buf, statePtr, L.STATE_SIZE);
+      const rom = new Uint8Array(buf, romPtr, romLen);
+      const ram = new Uint8Array(buf, ramPtr, ramLen);
+
+      mem.fill(0);
+      s.fill(0n);
+      rom.fill(0);
+      ram.fill(0);
+      rom.set(bytes);
+
+      for (const [addr, val] of Object.entries(POST_BOOT_IO)) {
+        mem[Number(addr)] = val;
+      }
+      s[L.R_A] = 0x01n; s[L.R_F] = 0xb0n; s[L.R_B] = 0x00n; s[L.R_C] = 0x13n;
+      s[L.R_D] = 0x00n; s[L.R_E] = 0xd8n; s[L.R_H] = 0x01n; s[L.R_L] = 0x4dn;
+      s[L.SP] = 0xfffen;
+      s[L.PC] = 0x0100n;
+      s[L.MBC_KIND] = BigInt(cart.mbc);
+      s[L.ROM_BANKS] = BigInt(cart.romBanks);
+      s[L.RAM_SIZE] = BigInt(cart.ramSize);
+      s[L.MBC_B1] = 1n;
+      s[L.RAM_ENABLE] = cart.mbc === 0 ? 1n : 0n;
+      s[L.ROM0_OFF] = 0n;
+      s[L.ROM1_OFF] = 0x4000n;
+      s[L.RAM_OFF] = cart.mbc === 0 && cart.ramSize > 0 ? 0n : -1n;
+
+      if (cart.cgb) {
+        s[L.CGB] = 1n;
+        s[L.SVBK] = 1n;
+        s[L.R_A] = 0x11n; s[L.R_F] = 0x80n; s[L.R_B] = 0x00n; s[L.R_C] = 0x00n;
+        s[L.R_D] = 0xffn; s[L.R_E] = 0x56n; s[L.R_H] = 0x00n; s[L.R_L] = 0x0dn;
+        for (let i = 0; i < 64; i += 2) {
+          mem[L.BGP_PAL_BASE + i] = 0xff;
+          mem[L.BGP_PAL_BASE + i + 1] = 0x7f;
+          mem[L.OBP_PAL_BASE + i] = 0xff;
+          mem[L.OBP_PAL_BASE + i + 1] = 0x7f;
+        }
+      }
+
+      s[L.APU_POWER] = 1n;
+      s[L.CH1 + L.SQ_ON] = 1n;
+      s[L.DIV_COUNTER] = 0xabccn;
+      s[L.PPU_MODE] = 1n;
+      mem[0xff44] = 0;
+      s[L.PPU_PHASE] = 5n; // P_VBLANK_B
+      s[L.PPU_NEXT] = 4n;
+      audioReadPos = 0;
+      audioQueue.length = 0;
+      romNameEl.textContent = `${label} (${cart.cgb ? "CGB" : "DMG"})`;
+    }
+
+    function renderFrame() {
+      const buf = wasm.exports.memory.buffer;
+      const mem = new Uint8Array(buf, memPtr, L.MEM_SIZE);
+      const s = new BigInt64Array(buf, statePtr, L.STATE_SIZE);
+      const dst = imgData.data;
+
+      if (s[L.CGB]) {
+        const src = mem.subarray(L.FB_RGB_BASE, L.FB_RGB_BASE + 160 * 144 * 3);
+        for (let i = 0, j = 0; i < 160 * 144; i++, j += 3) {
+          const p = i * 4;
+          dst[p] = src[j];
+          dst[p + 1] = src[j + 1];
+          dst[p + 2] = src[j + 2];
+          dst[p + 3] = 255;
+        }
+      } else {
+        const fb = mem.subarray(L.FB_BASE, L.FB_BASE + 160 * 144);
+        for (let i = 0; i < 160 * 144; i++) {
+          const c = DMG_PALETTE[fb[i] & 3];
+          const p = i * 4;
+          dst[p] = c[0];
+          dst[p + 1] = c[1];
+          dst[p + 2] = c[2];
+          dst[p + 3] = 255;
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+
+      if (audioCtx && audioCtx.state === "running") {
+        const writePos = Number(s[L.APU_WRITE]);
+        const avail = Math.min(writePos - audioReadPos, L.AUDIO_CAP);
+        const raw = new Int16Array(buf, memPtr + L.AUDIO_BASE, L.AUDIO_CAP * 2);
+        for (let i = 0; i < avail; i++) {
+          const idx = ((audioReadPos + i) % L.AUDIO_CAP) * 2;
+          audioQueue.push(raw[idx] / 32768, raw[idx + 1] / 32768);
+        }
+        audioReadPos = writePos;
+        if (audioQueue.length > 16384) audioQueue.splice(0, audioQueue.length - 8192);
+      }
+    }
+
+    function setButton(name, down) {
+      if (!wasm || !memPtr) return;
+      const mask = BigInt(L.BUTTONS[name] || 0);
+      if (!mask) return;
+      const s = new BigInt64Array(wasm.exports.memory.buffer, statePtr, L.STATE_SIZE);
+      if (down) s[L.JOY] |= mask;
+      else s[L.JOY] &= ~mask;
+    }
+
+    window.addEventListener("keydown", (e) => {
+      const btn = KEY_MAP[e.code];
+      if (btn) { e.preventDefault(); setButton(btn, true); }
+    });
+    window.addEventListener("keyup", (e) => {
+      const btn = KEY_MAP[e.code];
+      if (btn) { e.preventDefault(); setButton(btn, false); }
+    });
+    for (const el of document.querySelectorAll("[data-btn]")) {
+      const btn = el.dataset.btn;
+      el.addEventListener("pointerdown", (e) => { e.preventDefault(); setButton(btn, true); });
+      el.addEventListener("pointerup", () => setButton(btn, false));
+      el.addEventListener("pointerleave", () => setButton(btn, false));
+    }
+
+    document.getElementById("btn-audio").addEventListener("click", async (e) => {
+      if (!audioCtx) {
+        audioCtx = new AudioContext({ sampleRate: 44100 });
+        audioNode = audioCtx.createScriptProcessor(1024, 0, 2);
+        audioNode.onaudioprocess = (ev) => {
+          const left = ev.outputBuffer.getChannelData(0);
+          const right = ev.outputBuffer.getChannelData(1);
+          for (let i = 0; i < left.length; i++) {
+            left[i] = audioQueue.length >= 2 ? audioQueue.shift() : 0;
+            right[i] = audioQueue.length >= 1 ? audioQueue.shift() : 0;
+          }
+        };
+        audioNode.connect(audioCtx.destination);
+      }
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+        e.target.textContent = "Audio: On";
+      } else {
+        await audioCtx.suspend();
+        e.target.textContent = "Audio: Off";
+      }
+    });
+
+    document.getElementById("btn-demo").addEventListener("click", () => {
+      if (L) loadRom(new Uint8Array(L.DEMO_ROM), "Built-in Demo");
+    });
+    document.getElementById("btn-reset").addEventListener("click", () => {
+      if (activeRom) loadRom(activeRom, romNameEl.textContent.replace(/ \((DMG|CGB)\)$/, ""));
+    });
+    document.getElementById("rom-file").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      loadRom(new Uint8Array(await file.arrayBuffer()), file.name);
+    });
+
+    let lastT = performance.now(), frames = 0, fpsAcc = 0;
+    const FRAME_MS = 1000 / 59.7275;
+    let acc = 0;
+
+    function tickLoop(now) {
+      const dt = Math.min(50, now - lastT);
+      lastT = now;
+      acc += dt;
+      while (acc >= FRAME_MS) {
+        wasm.exports.wasm_run_frame(memPtr, romPtr, ramPtr, statePtr, romLen, ramLen);
+        acc -= FRAME_MS;
+        frames++;
+      }
+      renderFrame();
+      fpsAcc += dt;
+      if (fpsAcc >= 500) {
+        fpsEl.textContent = `${(frames * 1000 / fpsAcc).toFixed(1)} fps`;
+        frames = 0;
+        fpsAcc = 0;
+      }
+      requestAnimationFrame(tickLoop);
+    }
+
+    (async () => {
+      const [layoutResp, wasmResp] = await Promise.all([
+        fetch("layout.json"),
+        fetch("core.wasm"),
+      ]);
+      L = await layoutResp.json();
+      const { instance } = await WebAssembly.instantiateStreaming(wasmResp, {});
+      wasm = instance;
+      loadRom(new Uint8Array(L.DEMO_ROM), "Built-in Demo");
+      requestAnimationFrame(tickLoop);
+    })();
+  </script>
+</body>
+</html>

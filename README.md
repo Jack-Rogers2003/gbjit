@@ -23,7 +23,7 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 - **A real backend, not just a toy loop.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
 - **CI that proves things.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.10-3.12 test matrix, hardware test ROMs, and a container build with a live smoke test.
-- **Containerised with the JIT pre-warmed**, so the first request does not wait for compilation.
+- **Live browser demo (GitHub Pages).** At deploy time, [`scripts/build_wasm.py`](scripts/build_wasm.py) lowers the exact Numba `@njit` LLVM IR of `core.run_frame` to `wasm32` (`core.wasm`, never checked into git) and serves it with [`docs/index.html`](docs/index.html) for 60 fps in-browser play with WebAudio and ROM upload.
 - **~280 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
@@ -315,7 +315,10 @@ Test ROMs are downloaded by a script and never committed.
 1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`, all via `uv run` against the committed `uv.lock`.
 2. **Test suite** on Python 3.10, 3.11 and 3.12: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite (with zero skipped tests) plus `gbjit test` on Python 3.12.
 3. **Benchmark report**: runs `benchmarks/bench.py --all --llvm-summary` across DMG and CGB workloads and publishes the Markdown table and LLVM IR summary to the job summary.
-4. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.
+4. **WASM build**: verifies `scripts/build_wasm.py` compiles and links `core.wasm` from Numba's LLVM IR via `llc` + `wasm-ld`.
+5. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.
+
+Separately, [`.github/workflows/pages.yml`](.github/workflows/pages.yml) builds `core.wasm` and deploys [`docs/index.html`](docs/index.html) to GitHub Pages on push to `main`.
 
 ## Project layout
 
