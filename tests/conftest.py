@@ -32,7 +32,7 @@ def spin_rom() -> bytes:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if ROM_DIR.exists() and any(ROM_DIR.glob("*.gb")):
+    if ROM_DIR.exists() and any(ROM_DIR.rglob("*.gb")):
         return
     skip = pytest.mark.skip(reason="run scripts/fetch_test_roms.sh to download test ROMs")
     for item in items:

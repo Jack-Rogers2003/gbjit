@@ -42,9 +42,9 @@ jobs:
         with:
           path: .numba-cache
           key: numba-${{ runner.os }}-${{ matrix.python }}-${{ hashFiles('uv.lock', 'src/gbjit/**/*.py') }}
-      - run: uv sync --locked --extra service
-      - name: Run tests (test ROMs are skipped here, see the next job)
-        run: uv run pytest -q
+      - run: uv sync --locked --all-extras
+      - name: Run unit tests
+        run: uv run pytest -q -m "not blargg"
         env:
           NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba-cache
 
