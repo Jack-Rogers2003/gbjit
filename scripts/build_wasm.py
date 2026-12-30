@@ -21,7 +21,6 @@ WASM_TRIPLE = "wasm32-unknown-unknown"
 
 def _patch_ir_for_wasm(ir: str) -> str:
     """Strip Python/NRT host wrappers and retarget Numba LLVM IR for ``wasm32``."""
-    # Use the wasm32 layout explicitly; the source module is lowered on the host.
     lines: list[str] = [f'target datalayout = "{WASM_DATALAYOUT}"']
     skip_fn = False
     keep_brace = False
@@ -56,7 +55,6 @@ def _patch_ir_for_wasm(ir: str) -> str:
             continue
 
         if line.startswith("define ") and "run_frame" in line and run_frame_symbol is None:
-            # Extract the mangled symbol name: `@_ZN...`
             start = line.index("@")
             end = line.index("(", start)
             run_frame_symbol = line[start:end]
@@ -66,6 +64,8 @@ def _patch_ir_for_wasm(ir: str) -> str:
     if run_frame_symbol is None:
         raise RuntimeError("Could not locate run_frame symbol in Numba LLVM IR")
 
+    # wasm32 pointers are 32-bit. Pass them through the wrapper as i32,
+    # rather than widening them to i64 and converting them back to pointers.
     wrapper = f"""
 define i32 @wasm_run_frame(
     i32 %hm, i32 %hrom, i32 %hram, i32 %hs, i32 %rom_n, i32 %ram_n
@@ -73,15 +73,11 @@ define i32 @wasm_run_frame(
  %ret = alloca i64, align 8
  %exc = alloca ptr, align 4
  store ptr null, ptr %exc, align 4
- %hm64 = zext i32 %hm to i64
- %hrom64 = zext i32 %hrom to i64
- %hram64 = zext i32 %hram to i64
- %hs64 = zext i32 %hs to i64
  %rn64 = zext i32 %rom_n to i64
  %ramn64 = zext i32 %ram_n to i64
  %rc = call i32 {run_frame_symbol}(
      ptr %ret, ptr %exc,
-     i64 %hm64, i64 %hrom64, i64 %hram64, i64 %hs64, i64 %rn64, i64 %ramn64
+     i32 %hm, i32 %hrom, i32 %hram, i32 %hs, i64 %rn64, i64 %ramn64
  )
  %val = load i64, ptr %ret, align 8
  %val32 = trunc i64 %val to i32
@@ -90,9 +86,7 @@ define i32 @wasm_run_frame(
 """
     lines.append(wrapper)
     patched = "\n".join(lines)
-    # Normalize LLVM 19/20 IR attributes and 64-bit memset for wasm32 / LLVM 18+.
-    # The IR was produced for the host CPU. Host CPU/features are not valid
-    # when retargeting it to wasm32 and can trigger LLVM backend failures.
+
     patched = re.sub(r'\s+"(?:target-cpu|target-features|tune-cpu)"="[^"]*"', "", patched)
     patched = patched.replace(" nocreateundeforpoison", "")
     patched = patched.replace(" captures(none)", " nocapture")
@@ -149,7 +143,6 @@ def compile_wasm_object(ll_path: Path, obj_path: Path) -> None:
             check=True,
         )
     except subprocess.CalledProcessError:
-        # Keep the exact IR that caused a backend failure for reproducibility.
         failed_ir = Path("/tmp/core.failed.ll")
         shutil.copy2(ll_path, failed_ir)
         raise RuntimeError(f"llc failed; reproducing input preserved at {failed_ir}") from None
@@ -185,40 +178,30 @@ def compile_and_link_wasm(ll_path: Path, out_wasm: Path) -> None:
 
 def build_demo_rom() -> list[int]:
     """Tiny interactive DMG demo ROM: scrolling gradient + D-pad movable sprite."""
-    # Simple 8x8 tile (solid + border) at $8010, OAM sprite 0 at ($FE00..$FE03),
-    # reads joypad ($FF00) on VBlank and updates SCX/SCY + sprite X/Y.
     code = bytes(
         [
-            0xF3,  # di
-            0x3E, 0x00, 0xE0, 0x40,  # ldh (LCDC),a (off)
-            # Fill tile 1 at $8010..$801F with a 16-byte checkerboard/box
-            0x21, 0x10, 0x80,  # ld hl,$8010
-            0x06, 0x08,  # ld b,8
+            0xF3,
+            0x3E, 0x00, 0xE0, 0x40,
+            0x21, 0x10, 0x80,
+            0x06, 0x08,
             0x3E, 0xFF, 0x22, 0x3E, 0x81, 0x22, 0x05, 0x20, 0xF7,
-            # Write tile 1 into BG map ($9800..$9BFF) in a diagonal pattern
             0x21, 0x00, 0x98,
-            0x0E, 0x00,  # ld c,0
-            0x79, 0xE6, 0x01, 0x22, 0x0C,  # loop: a=c&1; (hl+)=a; c++
-            0x7C, 0xFE, 0x9C, 0x20, 0xF5,  # while h != $9C
-            # Place sprite 0 at (Y=80, X=84, tile=1, attr=0)
+            0x0E, 0x00,
+            0x79, 0xE6, 0x01, 0x22, 0x0C,
+            0x7C, 0xFE, 0x9C, 0x20, 0xF5,
             0x21, 0x00, 0xFE,
             0x3E, 80, 0x22, 0x3E, 84, 0x22, 0x3E, 0x01, 0x22, 0x3E, 0x00, 0x22,
-            # Set palettes BGP=$E4, OBP0=$E4, LCDC=$93 (LCD on, BG+OBJ on, unsigned)
             0x3E, 0xE4, 0xE0, 0x47, 0xE0, 0x48,
             0x3E, 0x93, 0xE0, 0x40,
-            # Main frame loop: wait for LY==144
             0xF0, 0x44, 0xFE, 144, 0x20, 0xFA,
-            # Scroll SCX gently
             0xF0, 0x43, 0x3C, 0xE0, 0x43,
-            # Read D-pad ($FF00 = $20)
             0x3E, 0x20, 0xE0, 0x00, 0xF0, 0x00, 0x2F, 0x47,
-            0xCB, 0x40, 0x28, 0x04, 0xFA, 0x01, 0xFE, 0x3C, 0xEA, 0x01, 0xFE,  # right
-            0xCB, 0x48, 0x28, 0x04, 0xFA, 0x01, 0xFE, 0x3D, 0xEA, 0x01, 0xFE,  # left
-            0xCB, 0x50, 0x28, 0x04, 0xFA, 0x00, 0xFE, 0x3D, 0xEA, 0x00, 0xFE,  # up
-            0xCB, 0x58, 0x28, 0x04, 0xFA, 0x00, 0xFE, 0x3C, 0xEA, 0x00, 0xFE,  # down
-            # Wait for LY != 144 before next frame
+            0xCB, 0x40, 0x28, 0x04, 0xFA, 0x01, 0xFE, 0x3C, 0xEA, 0x01, 0xFE,
+            0xCB, 0x48, 0x28, 0x04, 0xFA, 0x01, 0xFE, 0x3D, 0xEA, 0x01, 0xFE,
+            0xCB, 0x50, 0x28, 0x04, 0xFA, 0x00, 0xFE, 0x3D, 0xEA, 0x00, 0xFE,
+            0xCB, 0x58, 0x28, 0x04, 0xFA, 0x00, 0xFE, 0x3C, 0xEA, 0x00, 0xFE,
             0xF0, 0x44, 0xFE, 144, 0x28, 0xFA,
-            0x18, 0xCB,  # jr main loop
+            0x18, 0xCB,
         ]
     )  # fmt: skip
     return list(build_rom(code, title="GBJIT_DEMO"))
