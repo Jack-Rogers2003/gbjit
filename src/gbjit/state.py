@@ -38,7 +38,7 @@ FRAMES = 21
 PPU_NEXT = 34  # clock value at which the PPU next needs attention
 
 # --- cartridge / MBC --------------------------------------------------------
-MBC_KIND = 22  # 0 none, 1 MBC1, 3 MBC3, 5 MBC5
+MBC_KIND = 22  # 0 none, 1 MBC1, 2 MBC2, 3 MBC3, 5 MBC5
 ROM_BANKS = 23
 RAM_SIZE = 24
 RAM_ENABLE = 25

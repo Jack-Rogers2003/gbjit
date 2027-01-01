@@ -17,14 +17,14 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 
 ## Highlights
 
-- **Correct, down to the cycle.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching), `instr_timing`, **`mem_timing`, `mem_timing-2` and `interrupt_time`** (every memory access lands on its exact machine cycle, and interrupt dispatch takes the right time at both CPU speeds), and **all 66 DMG/generic Mooneye acceptance tests** (including all 12 PPU tests, all 23 `*_timing` tests, all 13 timer tests, OAM DMA, serial clock alignment, `ei_sequence`, `ie_push`, and unused HWIO), and renders `dmg-acid2` and `cgb-acid2` with **zero differing pixels** against the published references.
-- **Fast.** Roughly **29-41x faster than the same source run as plain Python**, and 13-14x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
-- **Sound.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes all 12 Blargg `dmg_sound` and all 12 `cgb_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
-- **A real backend, not just a toy loop.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
+- **Cycle-accurate core.** Passes all eleven Blargg `cpu_instrs` ROMs, the combined `cpu_instrs` ROM (which also exercises MBC1 bank switching), `instr_timing`, **`mem_timing`, `mem_timing-2` and `interrupt_time`** (every memory access lands on its exact machine cycle, and interrupt dispatch takes the right time at both CPU speeds), and **all 66 DMG/generic Mooneye acceptance tests** (including all 12 PPU tests, all 23 `*_timing` tests, all 13 timer tests, OAM DMA, serial clock alignment, `ei_sequence`, `ie_push`, and unused HWIO), and renders `dmg-acid2` and `cgb-acid2` with **zero differing pixels** against the published references.
+- **Native-speed execution.** Roughly **29-41x faster than the same source run as plain Python**, and 13-14x real-time on a single shared cloud vCPU (see [Performance](#performance)). Compile cost is paid once and cached.
+- **Full 4-channel audio.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes all 12 Blargg `dmg_sound` and all 12 `cgb_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
+- **HTTP emulation service.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
-- **CI that proves things.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.10-3.12 test matrix, hardware test ROMs, and a container build with a live smoke test.
+- **Automated verification.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.10-3.13 test matrix, hardware test ROMs, WASM compilation, and a container build with a live smoke test.
 - **Live browser demo (GitHub Pages).** At deploy time, [`scripts/build_wasm.py`](scripts/build_wasm.py) lowers the exact Numba `@njit` LLVM IR of `core.run_frame` to `wasm32` (`core.wasm`, never checked into git) and serves it with [`docs/index.html`](docs/index.html) for 60 fps in-browser play of `.gb`/`.gbc` ROMs with `AudioWorklet` WebAudio, a built-in demo ROM, IndexedDB `.sav` SRAM and save-state persistence, touch controls, remappable keyboard bindings, and gamepad support.
-- **320+ tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
+- **Comprehensive test suite.** 320+ tests, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
 
@@ -184,7 +184,7 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `cpu.py` | LR35902 instruction decode and execute, interrupts, HALT (incl. the HALT bug), EI delay |
-| `mmu.py` | Address decoding, MBC1/MBC3/MBC5 banking, CGB VRAM/WRAM banking, HDMA/GDMA, I/O registers, OAM DMA, serial capture |
+| `mmu.py` | Address decoding, MBC1/MBC2/MBC3/MBC5 banking, CGB VRAM/WRAM banking, HDMA/GDMA, I/O registers, OAM DMA, serial capture |
 | `rtc.py` | MBC3 real-time clock: latching, halt, day carry |
 | `apu.py` | Sound: pulse, wave and noise channels, frame sequencer, mixing, sample ring buffer |
 | `audio.py` | Recording audio from a running machine, WAV encoding |
@@ -283,7 +283,7 @@ Targets both the original DMG Game Boy and Game Boy Color (CGB). Honest scope:
 - **Audio is accurate for normal use, not to the cycle.** It passes all twelve `dmg_sound` ROMs, including wave-RAM access while the channel plays and the original hardware's wave-RAM corruption on retrigger. The wave-RAM access windows were calibrated against those test ROMs rather than derived from hardware documentation, so they are correct for what the ROMs measure and less certain beyond it. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
 - **The PPU is phase-accurate and renders Mode 3 pixel-by-pixel.** Mode timing, the LY and LY=LYC edges, VRAM/OAM locking (reads and writes lock at slightly different dots), the first line after LCD-on, the extra mode 2 STAT interrupt at VBlank, mode 3's growth with SCX, sprites, and the window's 6-dot penalty, and mid-line register writes (`LCDC`, `SCX`, `SCY`, `BGP`, `OBP0`, `OBP1`, `WX`, `WY`) are all modelled. Not modelled: LY=153 reading 0 early. The edge positions were calibrated against the Mooneye ROMs rather than derived from hardware documentation.
 - **Mooneye acceptance suite.** All 66 DMG-ABC and generic Mooneye acceptance ROMs pass (PPU, timer, CPU/instruction timing, OAM DMA, interrupts, serial, bits, and DMG-ABC boot state). The 10 boot-state ROMs for other hardware revisions (`dmg0`, `mgb`, `sgb`, `sgb2`) are not targeted.
-- **MBC1, MBC3 (including the real-time clock) and MBC5 are supported.** MBC2/MBC6/MBC7/HuC cartridges are rejected with a clear error.
+- **MBC1, MBC2, MBC3 (including the real-time clock) and MBC5 are supported.** MBC6/MBC7/HuC cartridges are rejected with a clear error.
 - **Game Boy Color is supported.** CGB-only (`0xC0`) and CGB-enhanced (`0x80`) cartridges boot in CGB mode with double-speed switching (`KEY1` + `STOP`), VRAM banking (`VBK`), WRAM banking (`SVBK` + echo RAM), 15-bit BG/OBJ colour palettes (`BCPS`/`BCPD`, `OCPS`/`OCPD`), CGB tile/window attributes, OAM-index vs `OPRI` sprite priority, and GDMA/HBlank DMA (`HDMA1`–`HDMA5`). DMG-only cartridges run in DMG mode so existing DMG hardware tests stay bit-identical.
 
 ## Testing
@@ -299,7 +299,7 @@ uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_r
 | First-run compile | Warm/cold detection keyed to the source hash, the child-process compile (progress ticks, failure reporting, abort on window close, fallback when a child cannot start), the terminal spinner (animated on a TTY, one plain line otherwise), the window spinner, and a real cold compile that must leave a warm cache |
 | PPU timing | LCD-on first line, STAT mode and LY/LYC flag edges, VRAM/OAM locking per phase for reads and writes, mode 3 length with SCX and sprites, the VBlank mode-2 STAT source, LYC flag retention while the LCD is off |
 | Timer / PPU | DIV/TIMA frequencies and overflow interrupts; tile, scroll, window, sprite priority/flip/8x16, the 10-sprites-per-line limit, STAT/LYC interrupts, LCD on/off |
-| Cartridge | Header parsing, validation, MBC1/3/5 banking, RAM enable and banking, echo RAM |
+| Cartridge | Header parsing, validation, MBC1/2/3/5 banking, RAM enable and banking, echo RAM |
 | Audio | Pitch of each channel measured by FFT of the recorded output, duty cycles, envelopes (up and down), length counters, sweep and its overflow, panning, master volume, power-off, register masks, sample rate vs emulated time, ring-buffer overflow, determinism across save states |
 | Real-time clock | Latching, field rollover, sticky day carry, halt, register writes, save-state and `.sav` round trips, offline catch-up |
 | Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
@@ -316,7 +316,7 @@ Test ROMs are downloaded by a script and never committed.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four parallel stages gated on lint:
 
 1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`, all via `uv run` against the committed `uv.lock`.
-2. **Test suite** on Python 3.10, 3.11 and 3.12: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite plus `gbjit test` on Python 3.12.
+2. **Test suite** on Python 3.10, 3.11, 3.12 and 3.13: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite plus `gbjit test` on Python 3.12.
 3. **Benchmark report**: runs `benchmarks/bench.py --all --frames 200 --baseline-frames 2 --threads 2 --llvm-summary` across DMG and CGB workloads and publishes the Markdown table and LLVM IR summary to the job summary.
 4. **WASM build**: verifies `scripts/build_wasm.py` compiles and links `core.wasm` from Numba's LLVM IR via `llc` + `wasm-ld`.
 5. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.

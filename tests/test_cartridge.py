@@ -14,6 +14,11 @@ def test_parse_header_fields() -> None:
     assert len(cart.sha256) == 64
 
 
+def test_parse_mbc2_has_512_byte_ram_regardless_of_header_code() -> None:
+    cart = Cartridge.parse(build_rom(b"", cart_type=0x06, rom_banks=8, ram_code=0))
+    assert cart.mbc == 2 and cart.has_battery and cart.ram_size == 512
+
+
 def test_bad_header_checksum_is_reported_not_fatal() -> None:
     rom = bytearray(build_rom(b""))
     rom[0x14D] ^= 0xFF
