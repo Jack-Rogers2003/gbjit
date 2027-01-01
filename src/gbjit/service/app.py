@@ -25,10 +25,10 @@ from __future__ import annotations
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal, TypeAlias
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .. import __version__
 from ..audio import encode_wav, record
@@ -41,6 +41,7 @@ from .sessions import Session, SessionLimitError, SessionManager
 from .storage import NotFoundError, RomRecord, StateRecord, Storage
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+Button: TypeAlias = Literal["right", "left", "up", "down", "a", "b", "select", "start"]
 
 
 @dataclass(frozen=True)
@@ -112,8 +113,15 @@ class SessionInfo(BaseModel):
 
 class StepRequest(BaseModel):
     frames: int = Field(default=1, ge=1)
-    press: list[str] = Field(default_factory=list)
-    release: list[str] = Field(default_factory=list)
+    press: list[Button] = Field(default_factory=list)
+    release: list[Button] = Field(default_factory=list)
+
+    @field_validator("press", "release", mode="before")
+    @classmethod
+    def normalize_buttons(cls, value: object) -> object:
+        if isinstance(value, list):
+            return [name.lower() if isinstance(name, str) else name for name in value]
+        return value
 
 
 class SaveRequest(BaseModel):
@@ -153,7 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if frames > cfg.max_frames:
             raise HTTPException(422, f"frames may not exceed {cfg.max_frames}")
 
-    def check_buttons(names: list[str]) -> None:
+    def check_buttons(names: list[Button]) -> None:
         bad = [n for n in names if n.lower() not in BUTTONS]
         if bad:
             raise HTTPException(422, f"unknown buttons {bad}; valid: {sorted(BUTTONS)}")

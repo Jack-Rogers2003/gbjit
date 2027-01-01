@@ -50,6 +50,6 @@ def jit_inline(func: Callable[P, R]) -> Dispatcher[Callable[P, R]]:
 # ``int(x)`` is a no-op on numba's uint8 values, and uint8/uint64 mixed with
 # int64 can silently promote to float64. ``i64`` converts byte reads to a real
 # int64 in compiled code (and to a plain ``int`` when running interpreted).
-i64: Callable[[object], int] = cast(
-    Callable[[object], int], int if getattr(config, "DISABLE_JIT", False) else np.int64
+i64: Callable[[np.uint8], int] = cast(
+    Callable[[np.uint8], int], int if getattr(config, "DISABLE_JIT", False) else np.int64
 )
