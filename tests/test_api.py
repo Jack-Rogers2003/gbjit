@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from pathlib import Path
-from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 
 from gbjit import build_rom, build_serial_rom, build_workload_rom
 from gbjit.service.app import Settings, create_app
@@ -20,10 +19,7 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
 
 
 def upload(client: TestClient, rom: bytes) -> Response:
-    return cast(
-        Response,
-        client.post("/roms", content=rom, headers={"content-type": "application/octet-stream"}),
-    )
+    return client.post("/roms", content=rom, headers={"content-type": "application/octet-stream"})
 
 
 def test_health(client: TestClient) -> None:
