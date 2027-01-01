@@ -234,6 +234,7 @@
       a: "A", b: "B", select: "Select", start: "Start",
     };
     const KEY_STORAGE = "gbjit-keybindings-v1";
+    const DEMO_ROM_URL = "roms/gbjit.gbc";
 
     const canvas = document.getElementById("screen");
     const ctx = canvas.getContext("2d");
@@ -340,6 +341,7 @@
     let memPtr = 0, statePtr = 0, romPtr = 0, ramPtr = 0;
     let romLen = 0, ramLen = 0;
     let activeRom = null;
+    let demoRom = null;
     let audioCtx = null, audioNode = null, audioReadPos = 0;
     let audioEnabled = true;
     const audioQueue = [];
@@ -584,7 +586,7 @@
     });
 
     document.getElementById("btn-demo").addEventListener("click", () => {
-      if (L) loadRom(new Uint8Array(L.DEMO_ROM), "Built-in Demo");
+      if (demoRom) loadRom(demoRom, "Built-in Demo");
     });
     document.getElementById("btn-reset").addEventListener("click", () => {
       if (activeRom) loadRom(activeRom, romNameEl.textContent.replace(/ \((DMG|CGB)\)$/, ""));
@@ -620,14 +622,17 @@
     }
 
     (async () => {
-      const [layoutResp, wasmResp] = await Promise.all([
+      const [layoutResp, wasmResp, romResp] = await Promise.all([
         fetch("layout.json"),
         fetch("core.wasm"),
+        fetch(DEMO_ROM_URL),
       ]);
       L = await layoutResp.json();
       const { instance } = await WebAssembly.instantiateStreaming(wasmResp, {});
       wasm = instance;
-      loadRom(new Uint8Array(L.DEMO_ROM), "Built-in Demo");
+      // Fall back to the layout's demo if the game ROM is absent (e.g. local runs).
+      demoRom = new Uint8Array(romResp.ok ? await romResp.arrayBuffer() : L.DEMO_ROM);
+      loadRom(demoRom, "Built-in Demo");
       requestAnimationFrame(tickLoop);
     })();
   </script>

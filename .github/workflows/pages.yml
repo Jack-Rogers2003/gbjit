@@ -27,10 +27,19 @@ jobs:
       - name: Install LLVM & lld for wasm32
         run: sudo apt-get update && sudo apt-get install -y llvm lld
       - run: uv sync --locked
-      - name: Build core.wasm from Numba LLVM IR
+      - name: Download gbjit game ROM
+        env:
+          GH_TOKEN: ${{ secrets.GBJIT_TOKEN }}
+        run: >
+          gh release download v0.0.0
+          --repo Jack-Rogers2003/gbjit_game
+          --pattern gbjit.gbc
+          --dir docs/roms
+      - name: Build site
         run: |
           uv run python scripts/build_wasm.py --out _site/core.wasm --layout _site/layout.json
           cp docs/index.html _site/index.html
+          cp -r docs/roms _site/roms
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
