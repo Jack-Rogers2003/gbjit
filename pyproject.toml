@@ -12,7 +12,7 @@ license = { text = "MIT" }
 dependencies = ["numpy>=1.26", "numba>=0.59"]
 
 [project.optional-dependencies]
-play = ["pygame>=2.5"]
+play = ["pygame-ce>=2.5"]
 service = ["fastapi>=0.110", "uvicorn>=0.29"]
 
 [dependency-groups]
@@ -39,7 +39,7 @@ target-version = "py310"
 src = ["src", "tests", "benchmarks"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "PT", "RUF"]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "PT", "RUF", "ANN"]
 ignore = ["UP037", "PT018"]
 
 [tool.ruff.lint.per-file-ignores]
@@ -56,6 +56,11 @@ include = ["src", "tests", "benchmarks"]
 
 [tool.ty.rules]
 possibly-unresolved-reference = "error"
+missing-type-argument = "error"
+unsound-assignment = "error"
+unsound-return = "error"
+unsound-yield = "error"
+dynamic-function-decorator-return = "error"
 
 [tool.uv]
 default-groups = ["dev"]

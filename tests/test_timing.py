@@ -31,7 +31,7 @@ IO_ACCESS = [
 
 
 @pytest.mark.parametrize(("code", "regs", "at"), IO_ACCESS)
-def test_reads_happen_at_their_machine_cycle(code, regs, at):
+def test_reads_happen_at_their_machine_cycle(code: bytes, regs: dict[str, int], at: int) -> None:
     """DIV is the upper byte of a 16-bit counter, so reading it shows exactly
     how many cycles had elapsed when the read took place."""
     target = 0x100
@@ -56,7 +56,9 @@ IO_WRITE = [
 
 
 @pytest.mark.parametrize(("code", "regs", "total", "at"), IO_WRITE)
-def test_writes_happen_at_their_machine_cycle(code, regs, total, at):
+def test_writes_happen_at_their_machine_cycle(
+    code: bytes, regs: dict[str, int], total: int, at: int
+) -> None:
     """Writing DIV zeroes the counter, so what is left afterwards is the time
     between the write and the end of the instruction."""
     gb = machine(code, **regs)
@@ -65,14 +67,14 @@ def test_writes_happen_at_their_machine_cycle(code, regs, total, at):
     assert gb.s[DIV_COUNTER] == total - at
 
 
-def test_non_io_accesses_do_not_advance_the_peripherals_early():
+def test_non_io_accesses_do_not_advance_the_peripherals_early() -> None:
     gb = machine(bytes([0x7E]), HL=0xC000)  # ld a,(hl)
     gb.s[DIV_COUNTER] = 0
     gb.cpu_only_step()
     assert gb.s[DIV_COUNTER] == 8  # delivered once, at the end, in full
 
 
-def test_tima_overflow_reads_zero_then_reloads_after_four_cycles():
+def test_tima_overflow_reads_zero_then_reloads_after_four_cycles() -> None:
     gb = machine(b"\x00" * 16)
     gb.write(0xFF06, 0x23)  # TMA
     gb.write(0xFF05, 0xFF)  # TIMA about to overflow
@@ -90,7 +92,7 @@ def test_tima_overflow_reads_zero_then_reloads_after_four_cycles():
     assert gb.s[TIMA_DELAY] == 0
 
 
-def test_writing_tima_during_the_overflow_delay_cancels_the_reload():
+def test_writing_tima_during_the_overflow_delay_cancels_the_reload() -> None:
     gb = machine(b"\x00" * 8)
     gb.write(0xFF06, 0x99)
     gb.write(0xFF05, 0xFF)
@@ -106,7 +108,7 @@ def test_writing_tima_during_the_overflow_delay_cancels_the_reload():
 
 
 @pytest.mark.parametrize("prefixed", [False, True])
-def test_every_opcode_accounts_for_no_more_cycles_than_it_returns(prefixed):
+def test_every_opcode_accounts_for_no_more_cycles_than_it_returns(prefixed: bool) -> None:
     """The cycles consumed by individual accesses must never exceed the total
     the instruction reports, for every opcode and both branch outcomes."""
     undefined = {0xD3, 0xDB, 0xDD, 0xE3, 0xE4, 0xEB, 0xEC, 0xED, 0xF4, 0xFC, 0xFD}
@@ -135,7 +137,9 @@ def test_every_opcode_accounts_for_no_more_cycles_than_it_returns(prefixed):
         (bytes([0xC7]), {"SP": 0xFF06}, 16, 12),  # rst 00: lo at M4 (12)
     ],
 )
-def test_push_call_rst_write_high_then_low_at_exact_cycles(code, regs, total, at):
+def test_push_call_rst_write_high_then_low_at_exact_cycles(
+    code: bytes, regs: dict[str, int], total: int, at: int
+) -> None:
     """Stack pushes write the high byte at SP-1 first, then the low byte at SP-2."""
     gb = machine(code, **regs)
     gb.s[DIV_COUNTER] = 0x1234
@@ -143,7 +147,7 @@ def test_push_call_rst_write_high_then_low_at_exact_cycles(code, regs, total, at
     assert gb.s[DIV_COUNTER] == total - at
 
 
-def test_ret_and_ret_cc_read_at_exact_cycles():
+def test_ret_and_ret_cc_read_at_exact_cycles() -> None:
     """RET reads SP at M2 (4); taken RET cc reads SP at M3 (8)."""
     gb = machine(bytes([0xC9]), SP=0xFF04)
     gb.s[DIV_COUNTER] = 0x100 - 4
@@ -156,7 +160,7 @@ def test_ret_and_ret_cc_read_at_exact_cycles():
     assert (gb.reg("PC") & 0xFF) == 1
 
 
-def test_oam_dma_startup_delay_and_blocking():
+def test_oam_dma_startup_delay_and_blocking() -> None:
     """OAM DMA has a 1 M-cycle startup delay, then blocks OAM for 160 M-cycles."""
     gb = machine(b"\x00" * 16)
     gb.write(0xFF40, 0)  # LCD off so PPU mode never blocks OAM

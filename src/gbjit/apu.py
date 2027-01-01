@@ -20,6 +20,7 @@ is playing, and the frequency-timer phase delay after a trigger.
 from __future__ import annotations
 
 import numpy as np
+from numpy.typing import NDArray
 
 from ._jit import i64, jit, jit_inline
 from .state import (
@@ -87,7 +88,7 @@ READ_MASK = np.array(
 
 # ----------------------------------------------------------------- ring buffer
 @jit
-def _ring_write(m, s, left, right):
+def _ring_write(m: NDArray[np.uint8], s: NDArray[np.int64], left: int, right: int) -> None:
     idx = int(s[APU_WRITE]) % AUDIO_CAP
     o = AUDIO_BASE + idx * 4
     m[o] = left & 0xFF
@@ -99,12 +100,12 @@ def _ring_write(m, s, left, right):
 
 # --------------------------------------------------------------- channel logic
 @jit
-def _sq_freq(m, nr1):
+def _sq_freq(m: NDArray[np.uint8], nr1: int) -> int:
     return i64(m[nr1 + 2]) | ((i64(m[nr1 + 3]) & 7) << 8)
 
 
 @jit
-def _sq_run(m, s, b, nr1, step):
+def _sq_run(m: NDArray[np.uint8], s: NDArray[np.int64], b: int, nr1: int, step: int) -> int:
     """Advance a pulse channel by ``step`` cycles; returns level x cycles."""
     if not s[b + SQ_ON]:
         return 0
@@ -130,7 +131,7 @@ def _sq_run(m, s, b, nr1, step):
 
 
 @jit
-def _wave_run(m, s, step):
+def _wave_run(m: NDArray[np.uint8], s: NDArray[np.int64], step: int) -> int:
     if not s[CH3 + W_ON]:
         return 0
     period = (2048 - (i64(m[0xFF1D]) | ((i64(m[0xFF1E]) & 7) << 8))) * 2
@@ -156,7 +157,7 @@ def _wave_run(m, s, step):
 
 
 @jit
-def _noise_run(m, s, step):
+def _noise_run(m: NDArray[np.uint8], s: NDArray[np.int64], step: int) -> int:
     if not s[CH4 + N_ON]:
         return 0
     nr43 = i64(m[0xFF22])
@@ -185,7 +186,7 @@ def _noise_run(m, s, step):
 
 # ------------------------------------------------------- frame sequencer pieces
 @jit
-def _sweep_calc(m, s):
+def _sweep_calc(m: NDArray[np.uint8], s: NDArray[np.int64]) -> int:
     shadow = int(s[CH1 + SQ_SHADOW])
     nr10 = i64(m[0xFF10])
     delta = shadow >> (nr10 & 7)
@@ -200,7 +201,7 @@ def _sweep_calc(m, s):
 
 
 @jit
-def _sweep_tick(m, s):
+def _sweep_tick(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     t = int(s[CH1 + SQ_SWEEP_T]) - 1
     s[CH1 + SQ_SWEEP_T] = t
     if t > 0:
@@ -218,7 +219,9 @@ def _sweep_tick(m, s):
 
 
 @jit
-def _env_tick(m, s, on_i, vol_i, env_i, nr2):
+def _env_tick(
+    m: NDArray[np.uint8], s: NDArray[np.int64], on_i: int, vol_i: int, env_i: int, nr2: int
+) -> None:
     if not s[on_i]:
         return
     reg = i64(m[nr2])
@@ -239,7 +242,7 @@ def _env_tick(m, s, on_i, vol_i, env_i, nr2):
 
 
 @jit
-def _len_tick(m, s, nr4, on_i, len_i):
+def _len_tick(m: NDArray[np.uint8], s: NDArray[np.int64], nr4: int, on_i: int, len_i: int) -> None:
     if (i64(m[nr4]) & 0x40) and s[len_i] > 0:
         s[len_i] -= 1
         if s[len_i] == 0:
@@ -247,7 +250,7 @@ def _len_tick(m, s, nr4, on_i, len_i):
 
 
 @jit
-def _seq_tick(m, s):
+def _seq_tick(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     step = int(s[APU_SEQ_STEP])
     if (step & 1) == 0:
         _len_tick(m, s, 0xFF14, CH1 + SQ_ON, CH1 + SQ_LEN)
@@ -265,7 +268,7 @@ def _seq_tick(m, s):
 
 # --------------------------------------------------------------------- mixing
 @jit
-def _emit_sample(m, s):
+def _emit_sample(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     n = int(s[APU_ACC_N])
     if n == 0:
         n = 1
@@ -311,7 +314,7 @@ def _emit_sample(m, s):
 
 
 @jit
-def apu_advance(m, s, n):
+def apu_advance(m: NDArray[np.uint8], s: NDArray[np.int64], n: int) -> None:
     if not s[APU_POWER]:
         acc = int(s[APU_SAMPLE_ACC]) + n * AUDIO_RATE
         count = acc // CPU_HZ
@@ -348,7 +351,7 @@ def apu_advance(m, s, n):
 
 
 @jit
-def apu_sync(m, s):
+def apu_sync(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     """Process every cycle the APU has not seen yet."""
     pending = int(s[APU_PENDING])
     if pending > 0:
@@ -357,7 +360,7 @@ def apu_sync(m, s):
 
 
 @jit_inline
-def apu_step(m, s, cycles):
+def apu_step(m: NDArray[np.uint8], s: NDArray[np.int64], cycles: int) -> None:
     """Per-instruction fast path: one add, one compare."""
     pending = s[APU_PENDING] + cycles
     s[APU_PENDING] = pending
@@ -372,12 +375,12 @@ WAVE_CORRUPT_WINDOW = 2  # a retrigger this soon after a fetch corrupts wave RAM
 
 
 @jit
-def _wave_period(m):
+def _wave_period(m: NDArray[np.uint8]) -> int:
     return (2048 - (i64(m[0xFF1D]) | ((i64(m[0xFF1E]) & 7) << 8))) * 2
 
 
 @jit
-def _wave_corrupt(m, s):
+def _wave_corrupt(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     """Retriggering channel 3 right around a sample fetch corrupts wave RAM on
     the original hardware: the 4-byte block being read overwrites the first
     bytes (just the first byte when the position is in the first block)."""
@@ -391,7 +394,7 @@ def _wave_corrupt(m, s):
 
 
 @jit
-def _wave_reachable(m, s):
+def _wave_reachable(m: NDArray[np.uint8], s: NDArray[np.int64]) -> int:
     """While channel 3 plays, DMG only exposes the byte about to be fetched
     inside ``WAVE_WINDOW``; CGB always exposes the currently playing byte."""
     if s[CGB]:
@@ -402,7 +405,7 @@ def _wave_reachable(m, s):
 
 
 @jit
-def wave_ram_write(m, s, a, v):
+def wave_ram_write(m: NDArray[np.uint8], s: NDArray[np.int64], a: int, v: int) -> None:
     apu_sync(m, s)
     if s[CH3 + W_ON]:
         idx = _wave_reachable(m, s)
@@ -413,7 +416,7 @@ def wave_ram_write(m, s, a, v):
 
 
 @jit
-def apu_read(m, s, a):
+def apu_read(m: NDArray[np.uint8], s: NDArray[np.int64], a: int) -> int:
     apu_sync(m, s)
     if a >= 0xFF30:
         if s[CH3 + W_ON]:
@@ -437,7 +440,9 @@ def apu_read(m, s, a):
 
 
 @jit
-def _length_write(s, on_i, len_i, maxlen, was_enabled, v):
+def _length_write(
+    s: NDArray[np.int64], on_i: int, len_i: int, maxlen: int, was_enabled: bool, v: int
+) -> bool:
     """Shared NRx4 behaviour. Returns True when the write triggers the channel."""
     enabled = (v & 0x40) != 0
     odd_phase = (int(s[APU_SEQ_STEP]) & 1) == 1  # next step does not clock length
@@ -453,7 +458,7 @@ def _length_write(s, on_i, len_i, maxlen, was_enabled, v):
 
 
 @jit
-def _sq_trigger(m, s, b, nr1):
+def _sq_trigger(m: NDArray[np.uint8], s: NDArray[np.int64], b: int, nr1: int) -> None:
     nr2 = i64(m[nr1 + 1])
     s[b + SQ_ON] = 1 if (nr2 & 0xF8) else 0
     s[b + SQ_TIMER] = (2048 - _sq_freq(m, nr1)) * 4
@@ -463,7 +468,7 @@ def _sq_trigger(m, s, b, nr1):
 
 
 @jit
-def _ch1_sweep_trigger(m, s):
+def _ch1_sweep_trigger(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     nr10 = i64(m[0xFF10])
     period = (nr10 >> 4) & 7
     shift = nr10 & 7
@@ -476,7 +481,7 @@ def _ch1_sweep_trigger(m, s):
 
 
 @jit
-def _power_off(m, s):
+def _power_off(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     for a in range(0xFF10, 0xFF26):
         m[a] = 0
     s[CH1 + SQ_ON] = 0
@@ -495,7 +500,7 @@ def _power_off(m, s):
 
 
 @jit
-def apu_write(m, s, a, v):
+def apu_write(m: NDArray[np.uint8], s: NDArray[np.int64], a: int, v: int) -> None:
     apu_sync(m, s)
     if a == 0xFF26:
         if (v & 0x80) and not s[APU_POWER]:

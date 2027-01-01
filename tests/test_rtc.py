@@ -39,13 +39,13 @@ def write_reg(gb: GameBoy, reg: int, value: int) -> None:
     gb.write(0xA000, value)
 
 
-def test_cartridge_header_reports_rtc():
+def test_cartridge_header_reports_rtc() -> None:
     assert Cartridge.parse(rtc_rom(0x10)).has_rtc
     assert Cartridge.parse(rtc_rom(0x0F)).has_rtc
     assert not Cartridge.parse(rtc_rom(0x13)).has_rtc
 
 
-def test_clock_follows_emulated_time(gb):
+def test_clock_follows_emulated_time(gb: GameBoy) -> None:
     latch(gb)
     assert read_reg(gb, SEC) == 0
     advance(gb, 3)
@@ -53,7 +53,7 @@ def test_clock_follows_emulated_time(gb):
     assert read_reg(gb, SEC) == 3
 
 
-def test_reads_return_the_latched_snapshot(gb):
+def test_reads_return_the_latched_snapshot(gb: GameBoy) -> None:
     advance(gb, 5)
     latch(gb)
     advance(gb, 10)
@@ -62,7 +62,7 @@ def test_reads_return_the_latched_snapshot(gb):
     assert read_reg(gb, SEC) == 15
 
 
-def test_latch_needs_a_zero_then_one_sequence(gb):
+def test_latch_needs_a_zero_then_one_sequence(gb: GameBoy) -> None:
     advance(gb, 7)
     gb.write(0x6000, 1)
     gb.write(0x6000, 1)
@@ -72,7 +72,7 @@ def test_latch_needs_a_zero_then_one_sequence(gb):
     assert read_reg(gb, SEC) == 7
 
 
-def test_fields_roll_over(gb):
+def test_fields_roll_over(gb: GameBoy) -> None:
     advance(gb, 2 * 86400 + 3 * 3600 + 4 * 60 + 5)
     latch(gb)
     assert read_reg(gb, SEC) == 5
@@ -82,7 +82,7 @@ def test_fields_roll_over(gb):
     assert read_reg(gb, DAY_HI) == 0
 
 
-def test_day_counter_carry_is_sticky(gb):
+def test_day_counter_carry_is_sticky(gb: GameBoy) -> None:
     write_reg(gb, DAY_LO, 0xFF)
     write_reg(gb, DAY_HI, 0x01)  # day 511
     advance(gb, 86400)  # one more day: wraps to 0 and sets carry
@@ -95,7 +95,7 @@ def test_day_counter_carry_is_sticky(gb):
     assert read_reg(gb, DAY_HI) & CARRY  # stays set until the game clears it
 
 
-def test_halt_freezes_the_clock(gb):
+def test_halt_freezes_the_clock(gb: GameBoy) -> None:
     advance(gb, 10)
     write_reg(gb, DAY_HI, HALT)
     advance(gb, 100)
@@ -108,7 +108,7 @@ def test_halt_freezes_the_clock(gb):
     assert read_reg(gb, SEC) == 15  # the halted 100 s were not counted
 
 
-def test_writing_registers_sets_the_clock(gb):
+def test_writing_registers_sets_the_clock(gb: GameBoy) -> None:
     write_reg(gb, SEC, 30)
     write_reg(gb, MIN, 59)
     write_reg(gb, HOUR, 23)
@@ -120,12 +120,12 @@ def test_writing_registers_sets_the_clock(gb):
     assert read_reg(gb, DAY_LO) == 1
 
 
-def test_rtc_not_visible_while_ram_disabled(gb):
+def test_rtc_not_visible_while_ram_disabled(gb: GameBoy) -> None:
     gb.write(0x0000, 0x00)
     assert read_reg(gb, SEC) == 0xFF
 
 
-def test_switching_back_to_ram_banks_still_works(gb):
+def test_switching_back_to_ram_banks_still_works(gb: GameBoy) -> None:
     gb.write(0x4000, 0)
     gb.write(0xA000, 0x5A)
     assert read_reg(gb, SEC) == 0
@@ -133,13 +133,13 @@ def test_switching_back_to_ram_banks_still_works(gb):
     assert gb.read(0xA000) == 0x5A
 
 
-def test_mbc3_without_rtc_ignores_rtc_selection():
+def test_mbc3_without_rtc_ignores_rtc_selection() -> None:
     plain = GameBoy(rtc_rom(0x13))
     plain.write(0x0000, 0x0A)
     assert read_reg(plain, SEC) == 0xFF
 
 
-def test_clock_survives_save_state(gb):
+def test_clock_survives_save_state(gb: GameBoy) -> None:
     advance(gb, 42)
     latch(gb)
     blob = gb.save_state()
@@ -151,7 +151,7 @@ def test_clock_survives_save_state(gb):
     assert read_reg(other, MIN) == 1
 
 
-def test_save_ram_footer_roundtrip_and_offline_catch_up(gb):
+def test_save_ram_footer_roundtrip_and_offline_catch_up(gb: GameBoy) -> None:
     gb.write(0xA000, 0)  # (RAM bank 0 is not selected here; harmless)
     advance(gb, 90)
     saved = gb.save_ram(now=1_000_000)
@@ -165,7 +165,7 @@ def test_save_ram_footer_roundtrip_and_offline_catch_up(gb):
     assert read_reg(restored, MIN) == 3
 
 
-def test_halted_clock_does_not_catch_up_offline(gb):
+def test_halted_clock_does_not_catch_up_offline(gb: GameBoy) -> None:
     advance(gb, 10)
     write_reg(gb, DAY_HI, HALT)
     saved = gb.save_ram(now=500)
@@ -176,7 +176,7 @@ def test_halted_clock_does_not_catch_up_offline(gb):
     assert read_reg(restored, SEC) == 10 and read_reg(restored, HOUR) == 0
 
 
-def test_ram_only_save_still_loads_on_rtc_cartridge(gb):
+def test_ram_only_save_still_loads_on_rtc_cartridge(gb: GameBoy) -> None:
     restored = GameBoy(rtc_rom())
     restored.load_ram(bytes(len(restored.ram)))
     with pytest.raises(StateError):

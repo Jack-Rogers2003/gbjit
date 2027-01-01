@@ -14,7 +14,7 @@ def load_tile(gb: GameBoy, index: int, data: bytes) -> None:
 
 
 @pytest.fixture
-def gb(spin_rom) -> GameBoy:
+def gb(spin_rom: bytes) -> GameBoy:
     gb = GameBoy(spin_rom)
     gb.write(0xFF47, 0xE4)  # identity palette: colour n -> shade n
     gb.write(0xFF48, 0xE4)
@@ -22,7 +22,7 @@ def gb(spin_rom) -> GameBoy:
     return gb
 
 
-def test_vblank_interrupt_and_frame_pacing(gb):
+def test_vblank_interrupt_and_frame_pacing(gb: GameBoy) -> None:
     gb.write(0xFF0F, 0)
     gb.run_frame()
     assert gb.read(0xFF0F) & 0x01
@@ -32,7 +32,7 @@ def test_vblank_interrupt_and_frame_pacing(gb):
     assert gb.cycles - before == pytest.approx(70224, abs=24)
 
 
-def test_ly_counts_through_all_lines(gb):
+def test_ly_counts_through_all_lines(gb: GameBoy) -> None:
     seen = set()
     for _ in range(7000):  # a bit more than one frame of 12-cycle instructions
         gb.step(1)
@@ -40,7 +40,7 @@ def test_ly_counts_through_all_lines(gb):
     assert seen == set(range(154))
 
 
-def test_stat_modes_cycle_during_a_visible_line(gb):
+def test_stat_modes_cycle_during_a_visible_line(gb: GameBoy) -> None:
     modes = []
     for _ in range(7000):
         gb.step(1)
@@ -49,7 +49,7 @@ def test_stat_modes_cycle_during_a_visible_line(gb):
     assert {0, 2, 3} <= set(modes)
 
 
-def test_stat_vblank_and_lyc_interrupts(gb):
+def test_stat_vblank_and_lyc_interrupts(gb: GameBoy) -> None:
     gb.write(0xFF45, 10)
     gb.write(0xFF41, 0x40)  # LYC=LY interrupt
     gb.write(0xFF0F, 0)
@@ -62,7 +62,7 @@ def test_stat_vblank_and_lyc_interrupts(gb):
     assert gb.read(0xFF41) & 0x04
 
 
-def test_background_tile_renders(gb):
+def test_background_tile_renders(gb: GameBoy) -> None:
     load_tile(gb, 1, SOLID_1)
     gb.write(0x9800, 1)  # top-left map entry
     gb.run_frames(2)
@@ -72,7 +72,7 @@ def test_background_tile_renders(gb):
     assert (shades[8:16, 0:8] == 0).all()
 
 
-def test_scroll_moves_the_background(gb):
+def test_scroll_moves_the_background(gb: GameBoy) -> None:
     load_tile(gb, 1, SOLID_1)
     gb.write(0x9801, 1)  # second tile column
     gb.write(0xFF43, 8)  # SCX = 8
@@ -80,7 +80,7 @@ def test_scroll_moves_the_background(gb):
     assert (gb.shades()[0:8, 0:8] == 1).all()
 
 
-def test_signed_tile_addressing(gb):
+def test_signed_tile_addressing(gb: GameBoy) -> None:
     # LCDC bit 4 clear: tile 0 lives at $9000 and index 128 maps to $8800.
     gb.write(0xFF40, 0x81)
     for i, b in enumerate(SOLID_2):
@@ -90,7 +90,7 @@ def test_signed_tile_addressing(gb):
     assert (gb.shades()[0:8, 0:8] == 2).all()
 
 
-def test_window_overlays_background(gb):
+def test_window_overlays_background(gb: GameBoy) -> None:
     load_tile(gb, 1, SOLID_2)
     gb.write(0x9800, 1)
     gb.write(0xFF40, 0x91 | 0x20 | 0x08)  # window on, BG map $9C00 (blank)
@@ -107,7 +107,7 @@ def place_sprite(gb: GameBoy, slot: int, y: int, x: int, tile: int, attr: int = 
         gb.write(base + i, b)
 
 
-def test_sprite_renders_with_transparency(gb):
+def test_sprite_renders_with_transparency(gb: GameBoy) -> None:
     load_tile(gb, 2, bytes([0x80, 0x00] + [0x00, 0x00] * 7))  # one opaque pixel
     place_sprite(gb, 0, 16, 8, 2)
     gb.write(0xFF40, 0x93)
@@ -117,7 +117,7 @@ def test_sprite_renders_with_transparency(gb):
     assert shades[0, 1] == 0 and shades[1, 0] == 0
 
 
-def test_sprite_flips(gb):
+def test_sprite_flips(gb: GameBoy) -> None:
     load_tile(gb, 2, bytes([0x80, 0x00] + [0x00, 0x00] * 7))
     place_sprite(gb, 0, 16, 8, 2, attr=0x20)  # x flip
     gb.write(0xFF40, 0x93)
@@ -125,7 +125,7 @@ def test_sprite_flips(gb):
     assert gb.shades()[0, 7] == 1 and gb.shades()[0, 0] == 0
 
 
-def test_sprite_behind_background_priority(gb):
+def test_sprite_behind_background_priority(gb: GameBoy) -> None:
     load_tile(gb, 1, SOLID_2)
     load_tile(gb, 2, SOLID_1)
     gb.write(0x9800, 1)
@@ -137,7 +137,7 @@ def test_sprite_behind_background_priority(gb):
     assert gb.shades()[0, 8] == 1  # sprite visible over colour 0
 
 
-def test_lower_x_sprite_has_priority(gb):
+def test_lower_x_sprite_has_priority(gb: GameBoy) -> None:
     load_tile(gb, 2, SOLID_1)
     load_tile(gb, 3, SOLID_2)
     place_sprite(gb, 0, 16, 12, 3)  # OAM index 0 but larger X
@@ -147,7 +147,7 @@ def test_lower_x_sprite_has_priority(gb):
     assert gb.shades()[0, 4] == 1  # x=4..7 overlap region -> sprite at smaller X
 
 
-def test_ten_sprites_per_line_limit(gb):
+def test_ten_sprites_per_line_limit(gb: GameBoy) -> None:
     load_tile(gb, 2, SOLID_1)
     for slot in range(11):
         place_sprite(gb, slot, 16, 8 + slot * 8, 2)
@@ -158,7 +158,7 @@ def test_ten_sprites_per_line_limit(gb):
     assert (row[80:88] == 0).all()  # the 11th is dropped
 
 
-def test_8x16_sprites(gb):
+def test_8x16_sprites(gb: GameBoy) -> None:
     load_tile(gb, 4, SOLID_1)
     load_tile(gb, 5, SOLID_2)
     place_sprite(gb, 0, 16, 8, 5)  # index is masked to the even tile (4)
@@ -167,7 +167,7 @@ def test_8x16_sprites(gb):
     assert gb.shades()[0, 0] == 1 and gb.shades()[8, 0] == 2
 
 
-def test_oam_dma_copies_160_bytes(gb):
+def test_oam_dma_copies_160_bytes(gb: GameBoy) -> None:
     for i in range(160):
         gb.write(0xC000 + i, i)
     gb.write(0xFF46, 0xC0)
@@ -175,7 +175,7 @@ def test_oam_dma_copies_160_bytes(gb):
     assert gb.read(0xFE00) == 0 and gb.read(0xFE9F) == 159
 
 
-def test_lcd_off_resets_ly_and_stops_frames(gb):
+def test_lcd_off_resets_ly_and_stops_frames(gb: GameBoy) -> None:
     gb.run_frame()
     gb.write(0xFF40, 0x11)
     assert gb.read(0xFF44) == 0
@@ -187,7 +187,7 @@ def test_lcd_off_resets_ly_and_stops_frames(gb):
     assert gb.frames >= 2
 
 
-def test_midline_bgp_change_splits_scanline():
+def test_midline_bgp_change_splits_scanline() -> None:
     from gbjit import build_rom
 
     # Wait for line 0 mode 3, let ~68 pixels render with BGP=0x00, then switch BGP=0xFF.

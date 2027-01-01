@@ -17,7 +17,9 @@ is how the benchmark produces its pure-Python baseline.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import ParamSpec, TypeVar, cast
+
+from numba.core.dispatcher import Dispatcher
 
 from ._cache import select_cache_dir
 
@@ -26,25 +28,28 @@ select_cache_dir()
 import numpy as np  # noqa: E402
 from numba import config, njit  # noqa: E402
 
-_OPTIONS: dict[str, Any] = {"cache": True, "nogil": True, "error_model": "numpy"}
+P = ParamSpec("P")
+R = TypeVar("R")
 
 
-def jit(func: Callable[..., Any]) -> Any:
+def jit(func: Callable[P, R]) -> Dispatcher[Callable[P, R]]:
     """Compile ``func`` with the project-wide numba options."""
-    return njit(**_OPTIONS)(func)
+    return njit(cache=True, nogil=True, error_model="numpy")(func)
 
 
-def jit_inline(func: Callable[..., Any]) -> Any:
+def jit_inline(func: Callable[P, R]) -> Dispatcher[Callable[P, R]]:
     """Like :func:`jit`, but inlined into every caller at the numba IR level.
 
     Used for the tiny bus accessors: passing four array descriptors per call
     costs more than the work done inside them, and LLVM does not always
     inline them on its own.
     """
-    return njit(inline="always", **_OPTIONS)(func)
+    return njit(inline="always", cache=True, nogil=True, error_model="numpy")(func)
 
 
 # ``int(x)`` is a no-op on numba's uint8 values, and uint8/uint64 mixed with
 # int64 can silently promote to float64. ``i64`` converts byte reads to a real
 # int64 in compiled code (and to a plain ``int`` when running interpreted).
-i64: Any = int if getattr(config, "DISABLE_JIT", False) else np.int64
+i64: Callable[[object], int] = cast(
+    Callable[[object], int], int if getattr(config, "DISABLE_JIT", False) else np.int64
+)

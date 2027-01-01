@@ -11,6 +11,9 @@ RGB happens outside the core with a four-entry LUT.
 
 from __future__ import annotations
 
+import numpy as np
+from numpy.typing import NDArray
+
 from ._jit import i64, jit, jit_inline
 from .state import (
     BGP_PAL_BASE,
@@ -64,7 +67,7 @@ P_PRELUDE = 6  # first line after LCD on: mode 0 where mode 2 would be
 
 
 @jit
-def phase_length(s):
+def phase_length(s: NDArray[np.int64]) -> int:
     phase = int(s[PPU_PHASE])
     if phase in (P_OAM, P_PRELUDE):
         return 80
@@ -78,7 +81,7 @@ def phase_length(s):
 
 
 @jit
-def ppu_set_next(s):
+def ppu_set_next(s: NDArray[np.int64]) -> None:
     if int(s[PPU_PHASE]) == P_DRAW:
         # Advance pixel-by-pixel on every ppu_step during Mode 3.
         s[PPU_NEXT] = int(s[PPU_CLOCK]) + 1
@@ -87,7 +90,7 @@ def ppu_set_next(s):
 
 
 @jit
-def update_stat(m, s):
+def update_stat(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     """Refresh STAT mode/coincidence bits and raise the STAT interrupt on a
     rising edge of the combined interrupt line ("STAT blocking")."""
     ly = i64(m[0xFF44])
@@ -114,7 +117,7 @@ def update_stat(m, s):
 
 
 @jit
-def lcd_off(m, s):
+def lcd_off(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     m[0xFF44] = 0
     s[PPU_CLOCK] = 0
     s[PPU_MODE] = 0
@@ -128,7 +131,7 @@ def lcd_off(m, s):
 
 
 @jit
-def lcd_on(m, s):
+def lcd_on(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     m[0xFF44] = 0
     s[PPU_CLOCK] = 0
     s[PPU_PHASE] = P_PRELUDE  # line 0 skips OAM scan and starts in mode 0
@@ -141,7 +144,16 @@ def lcd_on(m, s):
 
 
 @jit
-def _tile_color(m, map_base, map_y, map_x, unsigned, bank, x_flip, y_flip):
+def _tile_color(
+    m: NDArray[np.uint8],
+    map_base: int,
+    map_y: int,
+    map_x: int,
+    unsigned: bool,
+    bank: int,
+    x_flip: bool,
+    y_flip: bool,
+) -> int:
     row_addr = map_base + (map_y >> 3) * 32
     tile = i64(m[row_addr + ((map_x & 0xFF) >> 3)])
     base = VRAM1_BASE if bank else 0x8000
@@ -154,7 +166,9 @@ def _tile_color(m, map_base, map_y, map_x, unsigned, bank, x_flip, y_flip):
 
 
 @jit
-def _write_cgb_rgb(m, idx, pal_base, pal_idx, color_idx):
+def _write_cgb_rgb(
+    m: NDArray[np.uint8], idx: int, pal_base: int, pal_idx: int, color_idx: int
+) -> None:
     p = pal_base + pal_idx * 8 + color_idx * 2
     rgb555 = i64(m[p]) | (i64(m[p + 1]) << 8)
     r5 = rgb555 & 0x1F
@@ -167,7 +181,7 @@ def _write_cgb_rgb(m, idx, pal_base, pal_idx, color_idx):
 
 
 @jit
-def _emit_pixel_cgb(m, s, ly, x, lcdc):
+def _emit_pixel_cgb(m: NDArray[np.uint8], s: NDArray[np.int64], ly: int, x: int, lcdc: int) -> None:
     """Render a single pixel ``x`` on scanline ``ly`` in CGB mode."""
     unsigned = (lcdc & 0x10) != 0
     bg_c = 0
@@ -241,7 +255,7 @@ def _emit_pixel_cgb(m, s, ly, x, lcdc):
 
 
 @jit
-def _emit_pixel(m, s, ly, x):
+def _emit_pixel(m: NDArray[np.uint8], s: NDArray[np.int64], ly: int, x: int) -> None:
     """Render a single pixel ``x`` on scanline ``ly`` using live registers."""
     lcdc = i64(m[0xFF40])
     if s[CGB]:
@@ -312,7 +326,9 @@ def _emit_pixel(m, s, ly, x):
 
 
 @jit
-def _draw_until(m, s, target_clk, flush_all):
+def _draw_until(
+    m: NDArray[np.uint8], s: NDArray[np.int64], target_clk: int, flush_all: bool
+) -> None:
     """Advance Mode 3 pixel-by-pixel up to ``target_clk`` (or all 160 pixels)."""
     ly = i64(m[0xFF44])
     x = int(s[PPU_PIXEL])
@@ -384,12 +400,12 @@ def _draw_until(m, s, target_clk, flush_all):
 
 
 @jit
-def _sprite_key(m, idx):
+def _sprite_key(m: NDArray[np.uint8], idx: int) -> int:
     return i64(m[0xFE00 + idx * 4 + 1]) * 64 + idx
 
 
 @jit
-def _scan_sprites(m, s, ly, height):
+def _scan_sprites(m: NDArray[np.uint8], s: NDArray[np.int64], ly: int, height: int) -> int:
     """Select the (up to ten) sprites on this line in OAM order, then sort them
     by X, ties by OAM index (DMG priority). Returns how many were selected."""
     n = 0
@@ -413,7 +429,7 @@ def _scan_sprites(m, s, ly, height):
 
 
 @jit
-def _sprite_penalty(m, n, scx):
+def _sprite_penalty(m: NDArray[np.uint8], n: int, scx: int) -> int:
     """Extra dots the sprites add to mode 3. The first sprite on a background
     tile waits for that tile's fetch (up to 5 dots) and every sprite costs 6;
     sprites at X >= 168 are never fetched."""
@@ -433,7 +449,7 @@ def _sprite_penalty(m, n, scx):
 
 
 @jit
-def _enter_draw(m, s):
+def _enter_draw(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     """Mode 3 starts. Its length grows with the scroll position and with the
     sprites on the line."""
     s[PPU_PHASE] = P_DRAW
@@ -471,7 +487,7 @@ def _enter_draw(m, s):
 
 
 @jit
-def ppu_advance(m, s):
+def ppu_advance(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     """Slow path: advance pixel-by-pixel in Mode 3 and cross phase edges."""
     changed = False
     s[PPU_VBLANK_M2] = 0
@@ -527,7 +543,7 @@ def ppu_advance(m, s):
 
 
 @jit_inline
-def ppu_step(m, s, cycles):
+def ppu_step(m: NDArray[np.uint8], s: NDArray[np.int64], cycles: int) -> None:
     """Fast path, executed after every instruction: one add and one compare.
     ``PPU_NEXT`` is the sentinel ``NEVER`` while the LCD is off."""
     clk = s[PPU_CLOCK] + cycles
@@ -537,23 +553,23 @@ def ppu_step(m, s, cycles):
 
 
 @jit
-def vram_read_blocked(m, s):
+def vram_read_blocked(m: NDArray[np.uint8], s: NDArray[np.int64]) -> bool:
     """VRAM reads are locked while the PPU draws; the lock starts four dots
     before STAT reports mode 3."""
     if (i64(m[0xFF40]) & 0x80) == 0:
         return False
     phase = int(s[PPU_PHASE])
-    return phase == P_DRAW or (phase == P_OAM and s[PPU_CLOCK] >= 76)
+    return bool(phase == P_DRAW or (phase == P_OAM and s[PPU_CLOCK] >= 76))
 
 
 @jit
-def vram_write_blocked(m, s):
+def vram_write_blocked(m: NDArray[np.uint8], s: NDArray[np.int64]) -> bool:
     """VRAM writes are only locked during the drawing phase proper."""
     return (i64(m[0xFF40]) & 0x80) != 0 and int(s[PPU_PHASE]) == P_DRAW
 
 
 @jit
-def oam_read_blocked(m, s):
+def oam_read_blocked(m: NDArray[np.uint8], s: NDArray[np.int64]) -> bool:
     """OAM reads are locked from the first dot of a visible line until drawing
     ends."""
     if (i64(m[0xFF40]) & 0x80) == 0:
@@ -565,7 +581,7 @@ def oam_read_blocked(m, s):
 
 
 @jit
-def oam_write_blocked(m, s):
+def oam_write_blocked(m: NDArray[np.uint8], s: NDArray[np.int64]) -> bool:
     """OAM writes are locked a little differently: they pass during the last
     four dots of line setup and in the four-dot gap between OAM scan and drawing."""
     if (i64(m[0xFF40]) & 0x80) == 0:
@@ -573,4 +589,4 @@ def oam_write_blocked(m, s):
     phase = int(s[PPU_PHASE])
     if phase == P_DRAW:
         return True
-    return phase == P_OAM and s[PPU_CLOCK] < 76
+    return bool(phase == P_OAM and s[PPU_CLOCK] < 76)

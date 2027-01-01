@@ -13,6 +13,9 @@ instruction took and the caller advances the timer and PPU by that amount.
 
 from __future__ import annotations
 
+import numpy as np
+from numpy.typing import NDArray
+
 from ._jit import i64, jit, jit_inline
 from .state import (
     CGB,
@@ -32,12 +35,24 @@ from .timing import cread, cwrite, finish, tick
 
 
 @jit_inline
-def _rb16(m, rom, ram, s, a):
+def _rb16(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    a: int,
+) -> int:
     return cread(m, rom, ram, s, a) | (cread(m, rom, ram, s, (a + 1) & 0xFFFF) << 8)
 
 
 @jit_inline
-def _push(m, rom, ram, s, v):
+def _push(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    v: int,
+) -> None:
     sp = int(s[SP])
     cwrite(m, rom, ram, s, (sp - 1) & 0xFFFF, v >> 8)
     cwrite(m, rom, ram, s, (sp - 2) & 0xFFFF, v & 0xFF)
@@ -45,7 +60,9 @@ def _push(m, rom, ram, s, v):
 
 
 @jit_inline
-def _pop(m, rom, ram, s):
+def _pop(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> int:
     sp = int(s[SP])
     v = _rb16(m, rom, ram, s, sp)
     s[SP] = (sp + 2) & 0xFFFF
@@ -53,27 +70,44 @@ def _pop(m, rom, ram, s):
 
 
 @jit_inline
-def _fetch8(m, rom, ram, s):
+def _fetch8(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> int:
     pc = int(s[PC])
     s[PC] = (pc + 1) & 0xFFFF
     return cread(m, rom, ram, s, pc)
 
 
 @jit_inline
-def _fetch16(m, rom, ram, s):
+def _fetch16(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> int:
     lo = _fetch8(m, rom, ram, s)
     return lo | (_fetch8(m, rom, ram, s) << 8)
 
 
 @jit_inline
-def _get_r(m, rom, ram, s, r):
+def _get_r(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    r: int,
+) -> int:
     if r == 6:
         return cread(m, rom, ram, s, (int(s[4]) << 8) | int(s[5]))
     return int(s[r])
 
 
 @jit_inline
-def _set_r(m, rom, ram, s, r, v):
+def _set_r(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    r: int,
+    v: int,
+) -> None:
     if r == 6:
         cwrite(m, rom, ram, s, (int(s[4]) << 8) | int(s[5]), v)
     else:
@@ -81,14 +115,14 @@ def _set_r(m, rom, ram, s, r, v):
 
 
 @jit_inline
-def _get_rp(s, p):
+def _get_rp(s: NDArray[np.int64], p: int) -> int:
     if p == 3:
         return int(s[SP])
     return (int(s[2 * p]) << 8) | int(s[2 * p + 1])
 
 
 @jit_inline
-def _set_rp(s, p, v):
+def _set_rp(s: NDArray[np.int64], p: int, v: int) -> None:
     if p == 3:
         s[SP] = v & 0xFFFF
     else:
@@ -97,7 +131,7 @@ def _set_rp(s, p, v):
 
 
 @jit_inline
-def _cond(s, cc):
+def _cond(s: NDArray[np.int64], cc: int) -> bool:
     f = int(s[R_F])
     if cc == 0:
         return (f & 0x80) == 0
@@ -109,7 +143,7 @@ def _cond(s, cc):
 
 
 @jit_inline
-def _alu(s, y, v):
+def _alu(s: NDArray[np.int64], y: int, v: int) -> None:
     a = int(s[R_A])
     carry = (int(s[R_F]) >> 4) & 1
     f = 0
@@ -149,7 +183,7 @@ def _alu(s, y, v):
 
 
 @jit_inline
-def _inc_dec(s, v, dec):
+def _inc_dec(s: NDArray[np.int64], v: int, dec: bool) -> int:
     f = int(s[R_F]) & 0x10
     if dec:
         r = (v - 1) & 0xFF
@@ -167,7 +201,7 @@ def _inc_dec(s, v, dec):
 
 
 @jit
-def _daa(s):
+def _daa(s: NDArray[np.int64]) -> None:
     a = int(s[R_A])
     f = int(s[R_F])
     n = f & 0x40
@@ -185,7 +219,7 @@ def _daa(s):
 
 
 @jit_inline
-def _rot(s, y, v):
+def _rot(s: NDArray[np.int64], y: int, v: int) -> int:
     """CB-prefix rotate/shift group. Sets flags, returns the result."""
     cin = (int(s[R_F]) >> 4) & 1
     if y == 0:  # RLC
@@ -217,7 +251,9 @@ def _rot(s, y, v):
 
 
 @jit
-def _cb(m, rom, ram, s):
+def _cb(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> int:
     op = _fetch8(m, rom, ram, s)
     x = op >> 6
     y = (op >> 3) & 7
@@ -240,7 +276,7 @@ def _cb(m, rom, ram, s):
 
 
 @jit
-def _add_sp_e(s, e):
+def _add_sp_e(s: NDArray[np.int64], e: int) -> int:
     """Shared by ADD SP,e and LD HL,SP+e. Returns the 16-bit result."""
     sp = int(s[SP])
     e8 = e & 0xFF
@@ -254,7 +290,9 @@ def _add_sp_e(s, e):
 
 
 @jit
-def cpu_exec(m, rom, ram, s):
+def cpu_exec(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> int:
     """Execute one instruction (or interrupt dispatch) and return its T-cycles.
 
     Memory accesses advance the peripherals as they happen; whatever remains
@@ -522,7 +560,9 @@ def cpu_exec(m, rom, ram, s):
 
 
 @jit_inline
-def cpu_step(m, rom, ram, s):
+def cpu_step(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> int:
     """Execute one instruction; the timer, PPU and APU advance with it."""
     cycles = cpu_exec(m, rom, ram, s)
     finish(m, rom, ram, s, cycles)

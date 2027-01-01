@@ -28,17 +28,17 @@ def decode(png: bytes) -> np.ndarray:
     return raw[:, 1:].reshape(h, w, 3)
 
 
-def test_roundtrip():
+def test_roundtrip() -> None:
     img = np.random.default_rng(0).integers(0, 256, (5, 7, 3), dtype=np.uint8)
     assert (decode(encode_png(img)) == img).all()
 
 
-def test_scaling():
+def test_scaling() -> None:
     img = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
     out = decode(encode_png(img, scale=3))
     assert out.shape == (6, 6, 3) and (out[:3, :3] == img[0, 0]).all()
 
 
-def test_rejects_wrong_shape():
+def test_rejects_wrong_shape() -> None:
     with pytest.raises(ValueError, match="H, W, 3"):
         encode_png(np.zeros((4, 4), dtype=np.uint8))

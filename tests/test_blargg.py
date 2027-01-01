@@ -18,20 +18,20 @@ CPU_INSTRS = sorted(p.name for p in ROM_DIR.glob("[0-9][0-9]-*.gb")) if ROM_DIR.
 
 @pytest.mark.blargg
 @pytest.mark.parametrize("name", CPU_INSTRS or ["(fetch ROMs first)"])
-def test_cpu_instrs_individual(name):
+def test_cpu_instrs_individual(name: str) -> None:
     result = run_headless((ROM_DIR / name).read_bytes(), max_frames=3000)
     assert result.status == "passed", result.serial
 
 
 @pytest.mark.blargg
-def test_cpu_instrs_combined():
+def test_cpu_instrs_combined() -> None:
     result = run_headless((ROM_DIR / "cpu_instrs.gb").read_bytes(), max_frames=6000)
     assert result.status == "passed", result.serial
     assert "Passed all tests" in result.serial
 
 
 @pytest.mark.blargg
-def test_instr_timing():
+def test_instr_timing() -> None:
     result = run_headless((ROM_DIR / "instr_timing.gb").read_bytes(), max_frames=600)
     assert result.status == "passed", result.serial
 
@@ -44,7 +44,7 @@ CGB_ACID2_RGB_SHA256 = "df86492849e620d0cd2d421013795997d083ddc2a1ef216b44bf6b9b
 
 
 @pytest.mark.blargg
-def test_dmg_acid2_matches_reference_screen():
+def test_dmg_acid2_matches_reference_screen() -> None:
     from gbjit import GameBoy
 
     gb = GameBoy((ROM_DIR / "dmg-acid2.gb").read_bytes())
@@ -53,7 +53,7 @@ def test_dmg_acid2_matches_reference_screen():
 
 
 @pytest.mark.blargg
-def test_cgb_acid2_matches_reference_screen():
+def test_cgb_acid2_matches_reference_screen() -> None:
     from gbjit import GameBoy
 
     path = ROM_DIR / "cgb-acid2.gbc"
@@ -102,7 +102,7 @@ CGB_SOUND_PASSED_SCREENS = {
 
 @pytest.mark.blargg
 @pytest.mark.parametrize("name", sorted(SOUND_PASSED_SCREENS))
-def test_dmg_sound(name):
+def test_dmg_sound(name: str) -> None:
     from gbjit import GameBoy
 
     path = ROM_DIR / "dmg_sound" / f"{name}.gb"
@@ -115,7 +115,7 @@ def test_dmg_sound(name):
 
 @pytest.mark.blargg
 @pytest.mark.parametrize("name", sorted(CGB_SOUND_PASSED_SCREENS))
-def test_cgb_sound(name):
+def test_cgb_sound(name: str) -> None:
     from gbjit import GameBoy
 
     path = ROM_DIR / "cgb_sound" / f"{name}.gb"
@@ -142,7 +142,7 @@ MEM_TIMING2_SCREENS = {
 }
 
 
-def _timing_rom(name):
+def _timing_rom(name: str) -> bytes:
     path = ROM_DIR / "timing" / f"{name}.gb"
     if not path.exists():
         pytest.skip("run scripts/fetch_test_roms.sh to download the timing ROMs")
@@ -151,14 +151,14 @@ def _timing_rom(name):
 
 @pytest.mark.blargg
 @pytest.mark.parametrize("name", MEM_TIMING_SERIAL)
-def test_mem_timing(name):
+def test_mem_timing(name: str) -> None:
     result = run_headless(_timing_rom(name), max_frames=3000)
     assert result.status == "passed", result.serial
 
 
 @pytest.mark.blargg
 @pytest.mark.parametrize("name", sorted(MEM_TIMING2_SCREENS))
-def test_mem_timing_2(name):
+def test_mem_timing_2(name: str) -> None:
     from gbjit import GameBoy
 
     gb = GameBoy(_timing_rom(f"mem_timing-2_rom_singles_{name}"))
@@ -167,7 +167,7 @@ def test_mem_timing_2(name):
 
 
 @pytest.mark.blargg
-def test_interrupt_time():
+def test_interrupt_time() -> None:
     """CGB-only ROM: interrupt dispatch takes 13 cycles at normal and double speed.
     Reports on screen only; this is the hash of its "Passed" screen."""
     from gbjit import GameBoy

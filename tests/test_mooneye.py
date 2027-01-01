@@ -23,21 +23,21 @@ def regs_program(b: int, c: int, d: int, e: int, h: int, lo: int) -> bytes:
     return build_rom(code + b"\x18\xfe")
 
 
-def test_runner_recognises_a_pass():
+def test_runner_recognises_a_pass() -> None:
     assert run_mooneye(regs_program(3, 5, 8, 13, 21, 34), max_frames=5).verdict == "passed"
 
 
-def test_runner_recognises_a_failure():
+def test_runner_recognises_a_failure() -> None:
     assert run_mooneye(regs_program(*(0x42,) * 6), max_frames=5).verdict == "failed"
 
 
-def test_runner_times_out_when_there_is_no_verdict():
+def test_runner_times_out_when_there_is_no_verdict() -> None:
     assert run_mooneye(build_rom(b"\x18\xfe"), max_frames=5).verdict == "timeout"
 
 
 @pytest.mark.blargg
 @pytest.mark.parametrize("name", PPU_ROMS or ["(fetch ROMs first)"])
-def test_mooneye_ppu(name):
+def test_mooneye_ppu(name: str) -> None:
     path = MOONEYE_PPU / name
     if not path.exists():
         pytest.skip("run scripts/fetch_test_roms.sh to download the Mooneye ROMs")
@@ -47,7 +47,7 @@ def test_mooneye_ppu(name):
 
 @pytest.mark.blargg
 @pytest.mark.parametrize("name", ACCEPTANCE_ROMS or ["(fetch ROMs first)"])
-def test_mooneye_acceptance(name):
+def test_mooneye_acceptance(name: str) -> None:
     path = MOONEYE_ACCEPTANCE / name
     if not path.exists():
         pytest.skip("run scripts/fetch_test_roms.sh to download the Mooneye ROMs")

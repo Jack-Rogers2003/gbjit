@@ -10,7 +10,7 @@ from gbjit import build_workload_rom
 from gbjit.bench import measure
 
 
-def test_cgb_workload_rom_measures_cleanly():
+def test_cgb_workload_rom_measures_cleanly() -> None:
     rom = build_workload_rom(cgb_only=True)
     result = measure(rom, frames=4)
     assert result["frames"] == 4
@@ -18,7 +18,7 @@ def test_cgb_workload_rom_measures_cleanly():
     assert result["mhz"] > 0
 
 
-def test_benchmark_script_json_and_llvm_summary():
+def test_benchmark_script_json_and_llvm_summary() -> None:
     out = subprocess.run(
         [
             sys.executable,

@@ -1,21 +1,25 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from gbjit import GameBoy
 
-def joyp(gb, select: int) -> int:
+
+def joyp(gb: GameBoy, select: int) -> int:
     gb.write(0xFF00, select)
     return gb.read(0xFF00) & 0x0F
 
 
-def test_nothing_pressed_reads_all_ones():
+def test_nothing_pressed_reads_all_ones() -> None:
     from gbjit import GameBoy, build_rom
 
     gb = GameBoy(build_rom(b""))
     assert joyp(gb, 0x20) == 0x0F and joyp(gb, 0x10) == 0x0F
 
 
-def test_directions_and_buttons_are_multiplexed(spin_rom):
+def test_directions_and_buttons_are_multiplexed(spin_rom: bytes) -> None:
     from gbjit import GameBoy
 
     gb = GameBoy(spin_rom)
@@ -29,7 +33,7 @@ def test_directions_and_buttons_are_multiplexed(spin_rom):
     assert joyp(gb, 0x20) == 0b0111  # Down
 
 
-def test_press_raises_joypad_interrupt(spin_rom):
+def test_press_raises_joypad_interrupt(spin_rom: bytes) -> None:
     from gbjit import GameBoy
 
     gb = GameBoy(spin_rom)
@@ -38,14 +42,14 @@ def test_press_raises_joypad_interrupt(spin_rom):
     assert gb.read(0xFF0F) & 0x10
 
 
-def test_unknown_button_rejected(spin_rom):
+def test_unknown_button_rejected(spin_rom: bytes) -> None:
     from gbjit import GameBoy
 
     with pytest.raises(ValueError, match="unknown button"):
         GameBoy(spin_rom).press("turbo")
 
 
-def test_keybindings_config_maps_multiple_keys(tmp_path):
+def test_keybindings_config_maps_multiple_keys(tmp_path: Path) -> None:
     from gbjit.display import _keymap_from_config
 
     path = tmp_path / "keys.json"
@@ -54,7 +58,7 @@ def test_keybindings_config_maps_multiple_keys(tmp_path):
     assert _keymap_from_config(path) == {"j": "a", "x": "a", "r": "rewind"}
 
 
-def test_keybindings_config_rejects_unknown_actions(tmp_path):
+def test_keybindings_config_rejects_unknown_actions(tmp_path: Path) -> None:
     from gbjit.display import _keymap_from_config
 
     path = tmp_path / "keys.json"
@@ -64,8 +68,7 @@ def test_keybindings_config_rejects_unknown_actions(tmp_path):
         _keymap_from_config(path)
 
 
-def test_rewind_buffer_restores_previous_state(spin_rom):
-    from gbjit import GameBoy
+def test_rewind_buffer_restores_previous_state(spin_rom: bytes) -> None:
     from gbjit.display import RewindBuffer
 
     gb = GameBoy(spin_rom)
@@ -80,29 +83,32 @@ def test_rewind_buffer_restores_previous_state(spin_rom):
     assert history.step_back(gb) is None
 
 
-def test_controller_controls_include_hat_buttons_and_rewind():
+def test_controller_controls_include_hat_buttons_and_rewind() -> None:
     from gbjit.display import _controller_controls
 
     class Controller:
-        def get_init(self):
+        def get_init(self) -> bool:
             return True
 
-        def get_numhats(self):
+        def get_numhats(self) -> int:
             return 1
 
-        def get_hat(self, _index):
+        def get_hat(self, index: int) -> tuple[int, int]:
             return 1, -1
 
-        def get_numaxes(self):
+        def get_numaxes(self) -> int:
             return 2
 
-        def get_axis(self, _index):
-            return 0
+        def get_axis(self, index: int) -> float:
+            return 0.0
 
-        def get_numbuttons(self):
+        def get_numbuttons(self) -> int:
             return 8
 
-        def get_button(self, index):
+        def get_button(self, index: int) -> bool:
             return index in {0, 4, 7}
+
+        def init(self) -> None:
+            pass
 
     assert _controller_controls([Controller()]) == {"right", "down", "a", "start", "rewind"}
