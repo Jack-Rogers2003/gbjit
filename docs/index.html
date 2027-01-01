@@ -417,7 +417,7 @@
       await idbPut("sram", { id: activeRomHash, data: copy, updatedAt: Date.now() });
     }
 
-    const BATTERY_TYPES = new Set([0x03, 0x09, 0x0f, 0x10, 0x13, 0x1b, 0x1e]);
+    const BATTERY_TYPES = new Set([0x03, 0x06, 0x09, 0x0f, 0x10, 0x13, 0x1b, 0x1e]);
 
     function parseCartridge(bytes) {
       const cgbFlag = bytes[0x143] || 0;
@@ -425,11 +425,12 @@
       const type = bytes[0x147] || 0;
       let mbc = 0;
       if (type >= 1 && type <= 3) mbc = 1;
+      else if (type === 5 || type === 6) mbc = 2;
       else if (type >= 0x0f && type <= 0x13) mbc = 3;
       else if (type >= 0x19 && type <= 0x1e) mbc = 5;
       const romBanks = Math.max(2, 2 << (bytes[0x148] || 0));
       const ramSizes = [0, 0x800, 0x2000, 0x8000, 0x20000, 0x10000];
-      const actualRamSize = ramSizes[bytes[0x149] || 0] || 0;
+      const actualRamSize = mbc === 2 ? 512 : (ramSizes[bytes[0x149] || 0] || 0);
       const ramSize = Math.max(1, actualRamSize);
       const hasBattery = BATTERY_TYPES.has(type) && actualRamSize > 0;
       return { cgb, mbc, romBanks, ramSize, hasBattery };

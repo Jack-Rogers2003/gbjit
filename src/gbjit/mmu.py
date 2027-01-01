@@ -73,6 +73,8 @@ def mbc_update(s: NDArray[np.int64]) -> None:
         if s[MBC_MODE]:
             rom0 = ((b2 << 5) % banks) * 0x4000
             ram_bank = b2
+    elif kind == 2:
+        rom1 = (b1 % banks) * 0x4000
     elif kind == 3:
         rom1 = (b1 % banks) * 0x4000
         if b2 <= 3:
@@ -101,7 +103,14 @@ def mbc_write(s: NDArray[np.int64], a: int, v: int) -> None:
     kind = int(s[MBC_KIND])
     if kind == 0:
         return
-    if a < 0x2000:
+    if kind == 2:
+        if a < 0x4000:
+            if a & 0x0100:
+                b = v & 0x0F
+                s[MBC_B1] = b if b != 0 else 1
+            else:
+                s[RAM_ENABLE] = 1 if (v & 0x0F) == 0x0A else 0
+    elif a < 0x2000:
         s[RAM_ENABLE] = 1 if (v & 0x0F) == 0x0A else 0
     elif kind == 1:
         if a < 0x4000:
@@ -218,7 +227,8 @@ def rb(
         off = int(s[RAM_OFF])
         if off < 0:
             return rtc_read(s) if off == -2 else 0xFF
-        return i64(ram[(off + a - 0xA000) % int(s[RAM_SIZE])])
+        val = i64(ram[(off + a - 0xA000) % int(s[RAM_SIZE])])
+        return (val | 0xF0) if s[MBC_KIND] == 2 else val
     if a < 0xD000:
         return i64(m[a])
     if a < 0xE000:
@@ -406,6 +416,8 @@ def wb(
     elif a < 0xC000:
         off = int(s[RAM_OFF])
         if off >= 0:
+            if s[MBC_KIND] == 2:
+                v &= 0x0F
             ram[(off + a - 0xA000) % int(s[RAM_SIZE])] = v
         elif off == -2:
             rtc_write(s, v)

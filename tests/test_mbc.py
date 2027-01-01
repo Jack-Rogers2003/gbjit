@@ -86,6 +86,28 @@ def test_mbc5_nine_bit_bank_and_bank_zero() -> None:
     assert bank_at_4000(gb) == 0  # MBC5 can map bank 0 at $4000
 
 
+def test_mbc2_rom_banking_and_4bit_internal_ram() -> None:
+    gb = GameBoy(banked_rom(0x06, 16, ram_code=0))
+    assert bank_at_4000(gb) == 1
+    # Bit 8 of address = 1 selects ROM bank (lower 4 bits, 0 -> 1)
+    gb.write(0x2100, 0x0D)
+    assert bank_at_4000(gb) == 0x0D
+    gb.write(0x2100, 0x10)  # lower 4 bits are 0 -> maps to bank 1
+    assert bank_at_4000(gb) == 1
+    # Bit 8 of address = 0 controls RAM enable (0x0A enables)
+    gb.write(0xA000, 0x5A)
+    assert gb.read(0xA000) == 0xFF  # RAM disabled
+    gb.write(0x0000, 0x0A)
+    assert gb.read(0xA000) == 0xF0  # upper nibble always reads as 1
+    gb.write(0xA000, 0x5A)
+    assert gb.read(0xA000) == 0xFA  # lower 4 bits stored, upper 4 bits read as 1
+    assert gb.read(0xA200) == 0xFA  # 512-byte RAM wraps across $A000-$BFFF
+    gb.write(0x0100, 0x00)  # bit 8 = 1 selects ROM bank, does not disable RAM
+    assert gb.read(0xA000) == 0xFA
+    gb.write(0x0000, 0x00)  # bit 8 = 0 disables RAM
+    assert gb.read(0xA000) == 0xFF
+
+
 def test_echo_ram_mirrors_work_ram() -> None:
     gb = GameBoy(banked_rom(0x00, 2))
     gb.write(0xC123, 0x5A)
