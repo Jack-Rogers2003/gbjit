@@ -14,7 +14,7 @@ from .precompile import compile_with_console_progress
 def _cmd_play(args: argparse.Namespace) -> int:
     from .display import play
 
-    play(args.rom, scale=args.scale, turbo=args.turbo)
+    play(args.rom, scale=args.scale, turbo=args.turbo, keybindings=args.keybindings)
     return 0
 
 
@@ -92,6 +92,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("rom", type=Path)
     p.add_argument("--scale", type=int, default=4)
     p.add_argument("--turbo", action="store_true", help="do not limit to 59.7 fps")
+    p.add_argument(
+        "--keybindings", type=Path, help="JSON file mapping Game Boy actions to pygame key names"
+    )
     p.set_defaults(func=_cmd_play)
 
     p = sub.add_parser("info", help="print cartridge header information")
