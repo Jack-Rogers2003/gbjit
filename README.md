@@ -53,6 +53,8 @@ uv run gbjit play path/to/your-game.gb            # --scale 3, --turbo to uncap 
 | `Z` | B | `Tab` | Toggle turbo |
 | `F5` / `F9` | Quick save / load state | `Esc` | Quit |
 
+USB gamepads use the D-pad or left stick, A/B, Back/Select, Start, and left shoulder to rewind. Hold `R` or left shoulder to rewind (up to five seconds). Keyboard controls can be remapped with `--keybindings keys.json`; the JSON maps actions to key names, for example `{"right":"d", "left":"a", "up":"w", "down":"s", "a":"j", "b":"k", "start":"enter", "select":"right shift", "rewind":"r"}`. Actions omitted from a custom file are unbound.
+
 Battery-backed cartridge RAM is saved next to the ROM as `.sav` and reloaded automatically.
 
 ### Run the hardware test ROMs

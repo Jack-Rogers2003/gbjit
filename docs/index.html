@@ -80,6 +80,7 @@
     }
     button:hover, .file-btn:hover { border-color: var(--accent); }
     button.primary { background: #1f6feb; border-color: #388bfd; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .file-btn input { display: none; }
     .pad {
       display: flex;
@@ -114,6 +115,39 @@
       justify-content: space-between;
     }
     .status strong { color: var(--ok); font-weight: 600; }
+    dialog {
+      width: min(100%, 440px);
+      max-height: min(85vh, 620px);
+      padding: 1.1rem;
+      color: var(--text);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+    }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
+    .settings-header, .settings-actions, .binding-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+    .settings-header { margin-bottom: 0.7rem; }
+    .settings-header h2 { margin: 0; font-size: 1.1rem; }
+    .gamepad-status { margin: 0 0 0.75rem; color: var(--muted); font-size: 0.85rem; }
+    .binding-list { display: grid; gap: 0.35rem; }
+    .binding-row { min-height: 42px; border-bottom: 1px solid var(--border); }
+    .binding-row span { font-size: 0.9rem; }
+    .binding-row button { min-width: 116px; text-align: center; }
+    .settings-actions { justify-content: flex-end; margin-top: 1rem; }
+    @media (max-width: 420px) {
+      body { padding: 0.75rem; }
+      .shell { padding: 0.9rem; }
+      .meta { font-size: 0.72rem; }
+      .pad { gap: 0.5rem; }
+      .dpad { grid-template-columns: repeat(3, 32px); grid-template-rows: repeat(3, 32px); }
+      .ab button { width: 40px; height: 40px; }
+    }
   </style>
 </head>
 <body>
@@ -130,8 +164,9 @@
     <div class="toolbar">
       <button class="primary" id="btn-demo">Built-in Demo</button>
       <label class="file-btn">Load .gb / .gbc<input type="file" id="rom-file" accept=".gb,.gbc" /></label>
-      <button id="btn-audio">Audio: Off</button>
+      <button id="btn-audio">Audio: On</button>
       <button id="btn-reset">Reset</button>
+      <button id="btn-settings" aria-haspopup="dialog">Settings</button>
     </div>
 
     <div class="pad">
@@ -158,9 +193,22 @@
 
     <div class="status">
       <span id="rom-name">Initializing WASM…</span>
-      <span>Keys: Arrows/WASD · Z=B · X=A · Enter=Start · Shift=Select</span>
+      <span>Keyboard and gamepad controls: Settings</span>
     </div>
   </main>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div class="settings-header">
+      <h2 id="settings-title">Controls</h2>
+      <span class="meta">Keyboard</span>
+    </div>
+    <p class="gamepad-status" id="gamepad-status" role="status">Checking for gamepads…</p>
+    <div class="binding-list" id="binding-list"></div>
+    <div class="settings-actions">
+      <button id="reset-keybindings">Reset keys</button>
+      <button class="primary" id="close-settings">Done</button>
+    </div>
+  </dialog>
 
   <script>
     const DMG_PALETTE = [
@@ -176,21 +224,116 @@
       0xff23: 0xbf, 0xff24: 0x77, 0xff25: 0xf3, 0xff26: 0xf1, 0xff40: 0x91,
       0xff47: 0xfc, 0xff48: 0xff, 0xff49: 0xff,
     };
-    const KEY_MAP = {
-      ArrowRight: "right", KeyD: "right",
-      ArrowLeft: "left", KeyA: "left",
-      ArrowUp: "up", KeyW: "up",
-      ArrowDown: "down", KeyS: "down",
-      KeyX: "a", KeyZ: "b",
-      ShiftLeft: "select", ShiftRight: "select",
-      Enter: "start",
+    const DEFAULT_KEYS = {
+      right: ["ArrowRight", "KeyD"], left: ["ArrowLeft", "KeyA"],
+      up: ["ArrowUp", "KeyW"], down: ["ArrowDown", "KeyS"],
+      a: ["KeyX"], b: ["KeyZ"], select: ["ShiftLeft", "ShiftRight"], start: ["Enter"],
     };
+    const ACTION_LABELS = {
+      right: "Right", left: "Left", up: "Up", down: "Down",
+      a: "A", b: "B", select: "Select", start: "Start",
+    };
+    const KEY_STORAGE = "gbjit-keybindings-v1";
 
     const canvas = document.getElementById("screen");
     const ctx = canvas.getContext("2d");
     const imgData = ctx.createImageData(160, 144);
     const fpsEl = document.getElementById("fps");
     const romNameEl = document.getElementById("rom-name");
+    const settingsDialog = document.getElementById("settings-dialog");
+    const bindingList = document.getElementById("binding-list");
+    const gamepadStatus = document.getElementById("gamepad-status");
+
+    function readKeyBindings() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(KEY_STORAGE) || "{}");
+        return Object.fromEntries(Object.keys(DEFAULT_KEYS).map((action) => [
+          action, Array.isArray(saved[action]) && saved[action].every((code) => typeof code === "string")
+            ? saved[action]
+            : [...DEFAULT_KEYS[action]],
+        ]));
+      } catch {
+        return { ...DEFAULT_KEYS };
+      }
+    }
+    let keyBindings = readKeyBindings();
+    let listeningAction = null;
+    const heldKeys = new Set();
+    const pointerButtons = new Set();
+    let gamepadButtons = new Set();
+
+    function keyLabel(code) {
+      if (!code) return "Unassigned";
+      if (code.startsWith("Key")) return code.slice(3);
+      if (code.startsWith("Digit")) return code.slice(5);
+      return ({ ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→",
+        ShiftLeft: "Left Shift", ShiftRight: "Right Shift", Space: "Space" })[code] || code;
+    }
+
+    function saveKeyBindings() {
+      try { localStorage.setItem(KEY_STORAGE, JSON.stringify(keyBindings)); } catch {}
+    }
+
+    function renderKeyBindings() {
+      bindingList.replaceChildren();
+      for (const [action, label] of Object.entries(ACTION_LABELS)) {
+        const row = document.createElement("div");
+        row.className = "binding-row";
+        const name = document.createElement("span");
+        name.textContent = label;
+        const change = document.createElement("button");
+        change.type = "button";
+        change.textContent = listeningAction === action
+          ? "Press a key…"
+          : keyBindings[action].map(keyLabel).join(" / ") || "Unassigned";
+        change.setAttribute("aria-label", `Change ${label} key`);
+        change.addEventListener("click", () => {
+          listeningAction = action;
+          renderKeyBindings();
+          bindingList.querySelector(`[aria-label="Change ${label} key"]`)?.focus();
+        });
+        row.append(name, change);
+        bindingList.append(row);
+      }
+    }
+
+    function refreshButtons() {
+      if (!wasm || !memPtr) return;
+      const active = new Set([...pointerButtons, ...gamepadButtons]);
+      for (const code of heldKeys) {
+        for (const [action, binding] of Object.entries(keyBindings)) {
+          if (binding.includes(code)) active.add(action);
+        }
+      }
+      const s = new BigInt64Array(wasm.exports.memory.buffer, statePtr, L.STATE_SIZE);
+      let mask = 0n;
+      for (const action of active) mask |= BigInt(L.BUTTONS[action] || 0);
+      s[L.JOY] = mask;
+    }
+
+    function pollGamepads() {
+      const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+      const pressed = new Set();
+      for (const pad of pads) {
+        const down = (index) => Boolean(pad.buttons[index]?.pressed || pad.buttons[index]?.value > 0.5);
+        if (down(0)) pressed.add("a");
+        if (down(1)) pressed.add("b");
+        if (down(8)) pressed.add("select");
+        if (down(9)) pressed.add("start");
+        if (down(12) || pad.axes[1] < -0.5) pressed.add("up");
+        if (down(13) || pad.axes[1] > 0.5) pressed.add("down");
+        if (down(14) || pad.axes[0] < -0.5) pressed.add("left");
+        if (down(15) || pad.axes[0] > 0.5) pressed.add("right");
+      }
+      gamepadButtons = pressed;
+      const status = !navigator.getGamepads
+        ? "Gamepad input is unavailable in this browser."
+        : pads.length
+          ? `${pads.length} gamepad${pads.length === 1 ? "" : "s"} connected`
+          : "No gamepad connected";
+      if (gamepadStatus.textContent !== status) gamepadStatus.textContent = status;
+      refreshButtons();
+    }
 
     let L = null;
     let wasm = null;
@@ -198,6 +341,7 @@
     let romLen = 0, ramLen = 0;
     let activeRom = null;
     let audioCtx = null, audioNode = null, audioReadPos = 0;
+    let audioEnabled = true;
     const audioQueue = [];
 
     function parseCartridge(bytes) {
@@ -327,50 +471,115 @@
       }
     }
 
-    function setButton(name, down) {
-      if (!wasm || !memPtr) return;
-      const mask = BigInt(L.BUTTONS[name] || 0);
-      if (!mask) return;
-      const s = new BigInt64Array(wasm.exports.memory.buffer, statePtr, L.STATE_SIZE);
-      if (down) s[L.JOY] |= mask;
-      else s[L.JOY] &= ~mask;
-    }
-
     window.addEventListener("keydown", (e) => {
-      const btn = KEY_MAP[e.code];
-      if (btn) { e.preventDefault(); setButton(btn, true); }
+      if (listeningAction) {
+        e.preventDefault();
+        if (e.code !== "Escape") {
+          for (const action of Object.keys(keyBindings)) {
+            if (action !== listeningAction) {
+              keyBindings[action] = keyBindings[action].filter((code) => code !== e.code);
+            }
+          }
+          keyBindings[listeningAction] = [e.code];
+          saveKeyBindings();
+        }
+        listeningAction = null;
+        heldKeys.clear();
+        renderKeyBindings();
+        refreshButtons();
+        return;
+      }
+      if (settingsDialog.open) return;
+      if (Object.values(keyBindings).some((codes) => codes.includes(e.code))) {
+        e.preventDefault();
+        heldKeys.add(e.code);
+        refreshButtons();
+      }
     });
     window.addEventListener("keyup", (e) => {
-      const btn = KEY_MAP[e.code];
-      if (btn) { e.preventDefault(); setButton(btn, false); }
+      heldKeys.delete(e.code);
+      if (Object.values(keyBindings).some((codes) => codes.includes(e.code))) e.preventDefault();
+      refreshButtons();
+    });
+    window.addEventListener("blur", () => {
+      heldKeys.clear();
+      pointerButtons.clear();
+      refreshButtons();
     });
     for (const el of document.querySelectorAll("[data-btn]")) {
       const btn = el.dataset.btn;
-      el.addEventListener("pointerdown", (e) => { e.preventDefault(); setButton(btn, true); });
-      el.addEventListener("pointerup", () => setButton(btn, false));
-      el.addEventListener("pointerleave", () => setButton(btn, false));
+      el.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        pointerButtons.add(btn);
+        refreshButtons();
+      });
+      const release = () => {
+        pointerButtons.delete(btn);
+        refreshButtons();
+      };
+      el.addEventListener("pointerup", release);
+      el.addEventListener("pointercancel", release);
+      el.addEventListener("pointerleave", release);
     }
 
-    document.getElementById("btn-audio").addEventListener("click", async (e) => {
-      if (!audioCtx) {
-        audioCtx = new AudioContext({ sampleRate: 44100 });
-        audioNode = audioCtx.createScriptProcessor(1024, 0, 2);
-        audioNode.onaudioprocess = (ev) => {
-          const left = ev.outputBuffer.getChannelData(0);
-          const right = ev.outputBuffer.getChannelData(1);
-          for (let i = 0; i < left.length; i++) {
-            left[i] = audioQueue.length >= 2 ? audioQueue.shift() : 0;
-            right[i] = audioQueue.length >= 1 ? audioQueue.shift() : 0;
-          }
-        };
-        audioNode.connect(audioCtx.destination);
-      }
-      if (audioCtx.state === "suspended") {
-        await audioCtx.resume();
-        e.target.textContent = "Audio: On";
+    document.getElementById("btn-settings").addEventListener("click", () => {
+      heldKeys.clear();
+      refreshButtons();
+      renderKeyBindings();
+      settingsDialog.showModal();
+      pollGamepads();
+    });
+    document.getElementById("close-settings").addEventListener("click", () => settingsDialog.close());
+    document.getElementById("reset-keybindings").addEventListener("click", () => {
+      keyBindings = { ...DEFAULT_KEYS };
+      listeningAction = null;
+      saveKeyBindings();
+      renderKeyBindings();
+    });
+    settingsDialog.addEventListener("close", () => {
+      listeningAction = null;
+      heldKeys.clear();
+      refreshButtons();
+    });
+    renderKeyBindings();
+
+    const audioButton = document.getElementById("btn-audio");
+
+    function initializeAudio() {
+      if (audioCtx) return;
+      audioCtx = new AudioContext({ sampleRate: 44100 });
+      audioNode = audioCtx.createScriptProcessor(1024, 0, 2);
+      audioNode.onaudioprocess = (ev) => {
+        const left = ev.outputBuffer.getChannelData(0);
+        const right = ev.outputBuffer.getChannelData(1);
+        for (let i = 0; i < left.length; i++) {
+          left[i] = audioQueue.length >= 2 ? audioQueue.shift() : 0;
+          right[i] = audioQueue.length >= 1 ? audioQueue.shift() : 0;
+        }
+      };
+      audioNode.connect(audioCtx.destination);
+    }
+
+    async function enableAudio() {
+      initializeAudio();
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+      audioEnabled = true;
+      audioButton.textContent = "Audio: On";
+    }
+
+    function unlockDefaultAudio(event) {
+      if (audioEnabled && event.target !== audioButton) void enableAudio();
+    }
+    window.addEventListener("pointerdown", unlockDefaultAudio);
+    window.addEventListener("keydown", unlockDefaultAudio);
+
+    audioButton.addEventListener("click", async () => {
+      if (!audioCtx || !audioEnabled) {
+        await enableAudio();
       } else {
-        await audioCtx.suspend();
-        e.target.textContent = "Audio: Off";
+        audioEnabled = false;
+        if (audioCtx.state === "running") await audioCtx.suspend();
+        audioButton.textContent = "Audio: Off";
       }
     });
 
@@ -394,6 +603,7 @@
       const dt = Math.min(50, now - lastT);
       lastT = now;
       acc += dt;
+      pollGamepads();
       while (acc >= FRAME_MS) {
         wasm.exports.wasm_run_frame(memPtr, romPtr, ramPtr, statePtr, romLen, ramLen);
         acc -= FRAME_MS;

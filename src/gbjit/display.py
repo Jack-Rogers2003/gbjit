@@ -4,7 +4,9 @@ RGB with a four-entry lookup table."""
 
 from __future__ import annotations
 
+import json
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +14,7 @@ import numpy as np
 from .cartridge import Cartridge
 from .emulator import GameBoy
 from .precompile import EXPECTED_TEXT, CompileAborted, ensure_compiled
+from .state import BUTTONS as BUTTON_BITS
 
 FRAME_RATE = 4194304 / 70224  # ~59.7275 Hz
 
@@ -25,11 +28,112 @@ KEYMAP = {
     "return": "start",
     "backspace": "select",
     "right shift": "select",
+    "r": "rewind",
 }
+GAME_BUTTONS = set(BUTTON_BITS)
+REWIND_STRIDE = 6
+REWIND_SECONDS = 5
 
 
 BACKGROUND = (224, 248, 208)
 INK = (8, 24, 32)
+
+
+def _keymap_from_config(path: Path | None) -> dict[str, str]:
+    if path is None:
+        return KEYMAP.copy()
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"cannot read keybindings {path}: {exc}") from None
+    if not isinstance(config, dict):
+        raise SystemExit("keybindings must be a JSON object mapping actions to key names")
+    result: dict[str, str] = {}
+    for action, keys in config.items():
+        if action not in GAME_BUTTONS | {"rewind"}:
+            raise SystemExit(f"unknown keybinding action {action!r}")
+        if isinstance(keys, str):
+            keys = [keys]
+        if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+            raise SystemExit(f"keybinding for {action!r} must be a key name or list of key names")
+        for key in keys:
+            normalized = key.strip().lower()
+            if not normalized:
+                raise SystemExit(f"keybinding for {action!r} cannot be empty")
+            if normalized in result:
+                raise SystemExit(f"key {normalized!r} is assigned more than once")
+            result[normalized] = action
+    return result
+
+
+class RewindBuffer:
+    def __init__(self, seconds: int = REWIND_SECONDS) -> None:
+        self._states: deque[tuple[int, bytes]] = deque(maxlen=max(2, seconds * 60 // REWIND_STRIDE))
+        self._last_frame: int | None = None
+
+    def capture(self, frame: int, state: bytes) -> None:
+        if frame % REWIND_STRIDE == 0 and frame != self._last_frame:
+            self._states.append((frame, state))
+            self._last_frame = frame
+
+    def reset(self, frame: int, state: bytes) -> None:
+        self._states.clear()
+        self._states.append((frame, state))
+        self._last_frame = frame
+
+    def step_back(self, gb: GameBoy) -> int | None:
+        if len(self._states) < 2:
+            return None
+        self._states.pop()
+        frame, state = self._states[-1]
+        gb.load_state(state)
+        return frame
+
+
+def _controller_controls(joysticks) -> set[str]:  # type: ignore[no-untyped-def]
+    controls: set[str] = set()
+    for joystick in joysticks:
+        if not joystick.get_init():
+            continue
+        if joystick.get_numhats():
+            x, y = joystick.get_hat(0)
+            if x < 0:
+                controls.add("left")
+            elif x > 0:
+                controls.add("right")
+            if y < 0:
+                controls.add("down")
+            elif y > 0:
+                controls.add("up")
+        if joystick.get_numaxes() >= 2:
+            x, y = joystick.get_axis(0), joystick.get_axis(1)
+            if x < -0.5:
+                controls.add("left")
+            elif x > 0.5:
+                controls.add("right")
+            if y < -0.5:
+                controls.add("up")
+            elif y > 0.5:
+                controls.add("down")
+        count = joystick.get_numbuttons()
+        # Common SDL joystick layout: A, B, X, Y, shoulders, Back, Start.
+        for index, name in ((0, "a"), (1, "b"), (6, "select"), (7, "start")):
+            if count > index and joystick.get_button(index):
+                controls.add(name)
+        if count > 4 and joystick.get_button(4):
+            controls.add("rewind")
+    return controls
+
+
+def _connected_joysticks(pygame, joysticks):  # type: ignore[no-untyped-def]
+    count = pygame.joystick.get_count()
+    if len(joysticks) != count or any(not item.get_init() for item in joysticks):
+        joysticks = []
+        for index in range(count):
+            joystick = pygame.joystick.Joystick(index)
+            joystick.init()
+            joysticks.append(joystick)
+    return joysticks
 
 
 def _compile_screen(pygame, window):  # type: ignore[no-untyped-def]
@@ -79,7 +183,9 @@ def _compile_screen(pygame, window):  # type: ignore[no-untyped-def]
     return draw
 
 
-def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
+def play(
+    rom_path: Path, scale: int = 4, turbo: bool = False, keybindings: Path | None = None
+) -> None:
     try:
         import pygame
     except ImportError:
@@ -87,11 +193,14 @@ def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
 
     rom_bytes = rom_path.read_bytes()
     cartridge = Cartridge.parse(rom_bytes)  # fail on a bad ROM before opening a window
+    keymap = _keymap_from_config(keybindings)
     save_path = rom_path.with_suffix(".sav")
     state_path = rom_path.with_suffix(".state")
 
     pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512, allowedchanges=0)
     pygame.init()
+    pygame.joystick.init()
+    joysticks = _connected_joysticks(pygame, [])
     audio = pygame.mixer.get_init() is not None
     channel = pygame.mixer.Channel(0) if audio else None
     size = (160 * scale, 144 * scale)
@@ -115,16 +224,24 @@ def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
     last_title = time.perf_counter()
     shown = 0
     running = True
+    held_keys: set[str] = set()
+    rewind = RewindBuffer()
+    rewind.capture(0, gb.save_state())
+    frame_number = 0
+    next_rewind = 0.0
     try:
         while running:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
                 elif event.type in (pygame.KEYDOWN, pygame.KEYUP):
-                    name = pygame.key.name(event.key)
+                    name = pygame.key.name(event.key).lower()
                     down = event.type == pygame.KEYDOWN
-                    if name in KEYMAP:
-                        (gb.press if down else gb.release)(KEYMAP[name])
+                    if name in keymap:
+                        if down:
+                            held_keys.add(name)
+                        else:
+                            held_keys.discard(name)
                     elif down and name == "escape":
                         running = False
                     elif down and name == "tab":
@@ -133,10 +250,35 @@ def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
                         state_path.write_bytes(gb.save_state())
                     elif down and name == "f9" and state_path.exists():
                         gb.load_state(state_path.read_bytes())
+                        frame_number = gb.frames
+                        rewind = RewindBuffer()
+                        rewind.reset(frame_number, gb.save_state())
 
-            gb.run_frame()
+            joysticks = _connected_joysticks(pygame, joysticks)
+            controls = {keymap[key] for key in held_keys}
+            controls |= _controller_controls(joysticks)
+            game_controls = controls & GAME_BUTTONS
+            button_mask = sum(BUTTON_BITS[name] for name in game_controls)
+            gb.set_buttons(button_mask)
+
+            rewinding = "rewind" in controls
+            now = time.perf_counter()
+            if rewinding:
+                if now >= next_rewind:
+                    restored_frame = rewind.step_back(gb)
+                    if restored_frame is not None:
+                        frame_number = restored_frame
+                        gb.set_buttons(button_mask)
+                        if channel is not None:
+                            channel.stop()
+                    next_rewind = now + 0.1
+            else:
+                rewind.capture(frame_number, gb.save_state())
+                gb.run_frame()
+                frame_number += 1
+
             samples = gb.drain_audio()
-            if channel is not None and not turbo and len(samples):
+            if not rewinding and channel is not None and not turbo and len(samples):
                 # Audio-clocked pacing: wait until the previously queued chunk has
                 # started playing, then queue this frame's samples.
                 while channel.get_queue() is not None:
@@ -150,7 +292,7 @@ def play(rom_path: Path, scale: int = 4, turbo: bool = False) -> None:
             pygame.surfarray.blit_array(surface, frame)
             pygame.transform.scale(surface, size, window)
             pygame.display.flip()
-            if not turbo and channel is None:
+            if rewinding or (not turbo and channel is None):
                 clock.tick(FRAME_RATE)
 
             shown += 1

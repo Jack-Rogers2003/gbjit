@@ -43,3 +43,66 @@ def test_unknown_button_rejected(spin_rom):
 
     with pytest.raises(ValueError, match="unknown button"):
         GameBoy(spin_rom).press("turbo")
+
+
+def test_keybindings_config_maps_multiple_keys(tmp_path):
+    from gbjit.display import _keymap_from_config
+
+    path = tmp_path / "keys.json"
+    path.write_text('{"a": ["j", "x"], "rewind": "r"}', encoding="utf-8")
+
+    assert _keymap_from_config(path) == {"j": "a", "x": "a", "r": "rewind"}
+
+
+def test_keybindings_config_rejects_unknown_actions(tmp_path):
+    from gbjit.display import _keymap_from_config
+
+    path = tmp_path / "keys.json"
+    path.write_text('{"turbo": "t"}', encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="unknown keybinding action"):
+        _keymap_from_config(path)
+
+
+def test_rewind_buffer_restores_previous_state(spin_rom):
+    from gbjit import GameBoy
+    from gbjit.display import RewindBuffer
+
+    gb = GameBoy(spin_rom)
+    history = RewindBuffer()
+    history.capture(0, gb.save_state())
+    gb.run_frame()
+    history.capture(6, gb.save_state())
+    later_frame = gb.frames
+
+    assert history.step_back(gb) == 0
+    assert gb.frames < later_frame
+    assert history.step_back(gb) is None
+
+
+def test_controller_controls_include_hat_buttons_and_rewind():
+    from gbjit.display import _controller_controls
+
+    class Controller:
+        def get_init(self):
+            return True
+
+        def get_numhats(self):
+            return 1
+
+        def get_hat(self, _index):
+            return 1, -1
+
+        def get_numaxes(self):
+            return 2
+
+        def get_axis(self, _index):
+            return 0
+
+        def get_numbuttons(self):
+            return 8
+
+        def get_button(self, index):
+            return index in {0, 4, 7}
+
+    assert _controller_controls([Controller()]) == {"right", "down", "a", "start", "rewind"}
