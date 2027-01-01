@@ -10,12 +10,15 @@ reads 0, and only then is it reloaded from TMA and the interrupt requested.
 
 from __future__ import annotations
 
+import numpy as np
+from numpy.typing import NDArray
+
 from ._jit import i64, jit
 from .state import DIV_COUNTER, TIMA_DELAY, TIMA_RELOADED
 
 
 @jit
-def tac_shift(tac):
+def tac_shift(tac: int) -> int:
     """Bit position of the internal counter that clocks TIMA."""
     sel = tac & 3
     if sel == 0:
@@ -28,13 +31,13 @@ def tac_shift(tac):
 
 
 @jit
-def _reload(m):
+def _reload(m: NDArray[np.uint8]) -> None:
     m[0xFF05] = m[0xFF06]
     m[0xFF0F] = i64(m[0xFF0F]) | 0x04  # timer interrupt
 
 
 @jit
-def tima_increment(m, s, remaining):
+def tima_increment(m: NDArray[np.uint8], s: NDArray[np.int64], remaining: int) -> None:
     """Increment TIMA. ``remaining`` is how many cycles of the current batch
     are left after the increment; it decides whether the 4-cycle overflow
     delay has already elapsed."""
@@ -52,7 +55,7 @@ def tima_increment(m, s, remaining):
 
 
 @jit
-def timer_step(m, s, cycles):
+def timer_step(m: NDArray[np.uint8], s: NDArray[np.int64], cycles: int) -> None:
     s[TIMA_RELOADED] = 0
     old = int(s[DIV_COUNTER])
     new = old + cycles
@@ -78,7 +81,7 @@ def timer_step(m, s, cycles):
 
 
 @jit
-def div_reset(m, s):
+def div_reset(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     """Writing DIV zeroes the counter; that can itself be a falling edge."""
     tac = i64(m[0xFF07])
     if tac & 4:
@@ -89,7 +92,7 @@ def div_reset(m, s):
 
 
 @jit
-def tima_write(m, s, v):
+def tima_write(m: NDArray[np.uint8], s: NDArray[np.int64], v: int) -> None:
     """A write to TIMA during the reload cycle is ignored; during the delay it cancels."""
     if s[TIMA_RELOADED]:
         return
@@ -98,7 +101,7 @@ def tima_write(m, s, v):
 
 
 @jit
-def tma_write(m, s, v):
+def tma_write(m: NDArray[np.uint8], s: NDArray[np.int64], v: int) -> None:
     """A write to TMA during the reload cycle also updates TIMA."""
     m[0xFF06] = v
     if s[TIMA_RELOADED]:
@@ -106,7 +109,7 @@ def tma_write(m, s, v):
 
 
 @jit
-def tac_write(m, s, v):
+def tac_write(m: NDArray[np.uint8], s: NDArray[np.int64], v: int) -> None:
     """Writing TAC can cause a falling edge on the timer multiplexer."""
     old_tac = i64(m[0xFF07])
     new_tac = v | 0xF8

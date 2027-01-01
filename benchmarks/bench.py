@@ -20,11 +20,37 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TypedDict, cast
 
 from gbjit import GameBoy, build_workload_rom
-from gbjit.bench import measure
+from gbjit.bench import Measurement, measure
 from gbjit.state import CYCLES_PER_FRAME
+
+
+class LlvmSummary(TypedDict):
+    signature: str
+    ir_lines: int
+    py_object_refs: int
+    inlined_helpers: list[str]
+
+
+class WorkerOutput(Measurement, total=False):
+    llvm: LlvmSummary
+
+
+class Workload(TypedDict):
+    label: str
+    python: Measurement
+    numba: Measurement
+    speedup: float
+
+
+class BenchmarkReport(TypedDict, total=False):
+    workloads: list[Workload]
+    cold_compile_s: float
+    warm_compile_s: float
+    threads: list[tuple[int, float]]
+    llvm: LlvmSummary
 
 
 def run_subprocess(
@@ -34,7 +60,7 @@ def run_subprocess(
     cgb: bool = False,
     llvm_summary: bool = False,
     env: dict[str, str] | None = None,
-) -> tuple[dict[str, Any], float]:
+) -> tuple[WorkerOutput, float]:
     cmd = [sys.executable, "-m", "gbjit.bench", "--frames", str(frames)]
     if rom:
         cmd += ["--rom", str(rom)]
@@ -46,10 +72,11 @@ def run_subprocess(
     out = subprocess.run(
         cmd, env={**os.environ, **(env or {})}, capture_output=True, text=True, check=True
     ).stdout
-    return json.loads(out.strip().splitlines()[-1]), time.perf_counter() - t0
+    result = cast(WorkerOutput, json.loads(out.strip().splitlines()[-1]))
+    return result, time.perf_counter() - t0
 
 
-def compile_times(*, llvm_summary: bool = False) -> tuple[float, float, dict[str, Any] | None]:
+def compile_times(*, llvm_summary: bool = False) -> tuple[float, float, LlvmSummary | None]:
     """Wall time of a first run (empty cache) and a second run (cached)."""
     with tempfile.TemporaryDirectory() as cache:
         env = {"NUMBA_CACHE_DIR": cache}
@@ -82,7 +109,7 @@ def benchmark_target(
     cgb: bool,
     frames: int,
     baseline_frames: int,
-) -> dict[str, Any]:
+) -> Workload:
     data = rom_path.read_bytes() if rom_path else build_workload_rom(cgb_only=cgb)
     fast = measure(data, frames)
     slow, _ = run_subprocess(baseline_frames, rom_path, cgb=cgb, env={"NUMBA_DISABLE_JIT": "1"})
@@ -94,7 +121,7 @@ def benchmark_target(
     }
 
 
-def format_markdown(report: dict[str, Any]) -> str:
+def format_markdown(report: BenchmarkReport) -> str:
     lines = ["## gbjit Benchmark Report\n"]
     lines.append("| Workload | Mode | Frames/s | Emulated MHz | x real-time |")
     lines.append("|---|---|---:|---:|---:|")
@@ -149,7 +176,7 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     args = parser.parse_args()
 
-    workloads: list[dict[str, Any]] = []
+    workloads: list[Workload] = []
     if args.rom:
         workloads.append(
             benchmark_target(
@@ -182,7 +209,7 @@ def main() -> None:
         )
 
     cold, warm, llvm = compile_times(llvm_summary=args.llvm_summary)
-    report: dict[str, Any] = {
+    report: BenchmarkReport = {
         "workloads": workloads,
         "cold_compile_s": cold,
         "warm_compile_s": warm,

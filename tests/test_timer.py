@@ -6,11 +6,11 @@ from gbjit import GameBoy, build_rom
 
 
 @pytest.fixture
-def gb(spin_rom) -> GameBoy:
+def gb(spin_rom: bytes) -> GameBoy:
     return GameBoy(spin_rom)
 
 
-def test_div_increments_every_256_cycles(gb):
+def test_div_increments_every_256_cycles(gb: GameBoy) -> None:
     gb.write(0xFF04, 0)  # reset
     assert gb.read(0xFF04) == 0
     cycles = 0
@@ -19,7 +19,7 @@ def test_div_increments_every_256_cycles(gb):
     assert gb.read(0xFF04) == 1
 
 
-def test_div_write_resets(gb):
+def test_div_write_resets(gb: GameBoy) -> None:
     gb.step(500)
     assert gb.read(0xFF04) != 0 or gb.cycles < 256
     gb.write(0xFF04, 0x55)
@@ -27,7 +27,7 @@ def test_div_write_resets(gb):
 
 
 @pytest.mark.parametrize(("tac", "period"), [(0b100, 1024), (0b101, 16), (0b110, 64), (0b111, 256)])
-def test_tima_frequency(gb, tac, period):
+def test_tima_frequency(gb: GameBoy, tac: int, period: int) -> None:
     gb.write(0xFF04, 0)
     gb.write(0xFF05, 0)
     gb.write(0xFF07, tac)
@@ -38,7 +38,7 @@ def test_tima_frequency(gb, tac, period):
     assert abs(gb.read(0xFF05) - elapsed // period) <= 1
 
 
-def test_tima_overflow_reloads_tma_and_requests_interrupt(gb):
+def test_tima_overflow_reloads_tma_and_requests_interrupt(gb: GameBoy) -> None:
     gb.write(0xFF0F, 0)
     gb.write(0xFF06, 0xAB)
     gb.write(0xFF05, 0xFF)
@@ -49,14 +49,14 @@ def test_tima_overflow_reloads_tma_and_requests_interrupt(gb):
     assert gb.read(0xFF05) >= 0xAB
 
 
-def test_timer_disabled_does_not_count(gb):
+def test_timer_disabled_does_not_count(gb: GameBoy) -> None:
     gb.write(0xFF05, 0)
     gb.write(0xFF07, 0b001)  # enable bit clear
     gb.step(500)
     assert gb.read(0xFF05) == 0
 
 
-def test_timer_irq_drives_interrupt_handler():
+def test_timer_irq_drives_interrupt_handler() -> None:
     # Handler at $0050 increments B; main loop enables the timer interrupt.
     code = bytes(
         [

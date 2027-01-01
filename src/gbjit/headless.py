@@ -8,8 +8,8 @@ Test ROMs in the Blargg style print their verdict over the serial port
 from __future__ import annotations
 
 import time
-from dataclasses import asdict, dataclass
-from typing import Any, Literal
+from dataclasses import dataclass
+from typing import Literal
 
 from .emulator import GameBoy
 
@@ -29,8 +29,16 @@ class HeadlessResult:
     realtime_factor: float
     screen_sha256: str
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    def to_dict(self) -> dict[str, str | int | float]:
+        return {
+            "status": self.status,
+            "frames": self.frames,
+            "serial": self.serial,
+            "seconds": self.seconds,
+            "fps": self.fps,
+            "realtime_factor": self.realtime_factor,
+            "screen_sha256": self.screen_sha256,
+        }
 
 
 def run_headless(

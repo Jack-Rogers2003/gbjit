@@ -24,12 +24,19 @@ functions.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from ctypes import c_void_p
+from typing import cast, overload
 
 import numpy as np
+from llvmlite import ir
 from numba import carray, config, types
 from numba.core import cgutils
+from numba.core.base import BaseContext
+from numba.core.typing.context import Context
+from numba.core.typing.templates import Signature
 from numba.extending import intrinsic
+from numpy.typing import NDArray
 
 from ._jit import jit
 
@@ -38,31 +45,51 @@ JIT_ENABLED: bool = not getattr(config, "DISABLE_JIT", False)
 if JIT_ENABLED:
 
     @intrinsic
-    def _addr_to_ptr(typingctx, src):  # type: ignore[no-untyped-def]
+    def _addr_to_ptr(
+        typingctx: Context,
+        src: types.Type,
+    ) -> tuple[
+        Signature, Callable[[BaseContext, ir.IRBuilder, Signature, tuple[ir.Value, ...]], ir.Value]
+    ]:
         sig = types.voidptr(src)
 
-        def codegen(cgctx, builder, sig, args):  # type: ignore[no-untyped-def]
-            return builder.inttoptr(args[0], cgutils.voidptr_t)
+        def codegen(
+            cgctx: BaseContext,
+            builder: ir.IRBuilder,
+            sig: Signature,
+            args: tuple[ir.Value, ...],
+        ) -> ir.Value:
+            return cast(ir.Value, builder.inttoptr(args[0], cgutils.voidptr_t))
 
         return sig, codegen
 
-    @jit
-    def u8_view(addr, n):  # type: ignore[no-untyped-def]
-        return carray(_addr_to_ptr(addr), (n,), np.uint8)  # ty: ignore[missing-argument]
-
-    @jit
-    def i64_view(addr, n):  # type: ignore[no-untyped-def]
-        return carray(_addr_to_ptr(addr), (n,), np.int64)  # ty: ignore[missing-argument]
-
-else:
-
-    def u8_view(addr, n):  # type: ignore[no-untyped-def]
-        return addr
-
-    def i64_view(addr, n):  # type: ignore[no-untyped-def]
-        return addr
+    _addr_to_ptr_call: Callable[[int], c_void_p] = cast(Callable[[int], c_void_p], _addr_to_ptr)
 
 
-def handle(arr: np.ndarray) -> Any:
+@jit
+def u8_view(addr: int | NDArray[np.uint8], n: int) -> NDArray[np.uint8]:
+    if isinstance(addr, int):
+        return carray(_addr_to_ptr_call(addr), (n,), np.uint8)
+    return addr
+
+
+@jit
+def i64_view(addr: int | NDArray[np.int64], n: int) -> NDArray[np.int64]:
+    if isinstance(addr, int):
+        return carray(_addr_to_ptr_call(addr), (n,), np.int64)
+    return addr
+
+
+@overload
+def handle(arr: NDArray[np.uint8]) -> int | NDArray[np.uint8]: ...
+
+
+@overload
+def handle(arr: NDArray[np.int64]) -> int | NDArray[np.int64]: ...
+
+
+def handle(
+    arr: NDArray[np.uint8] | NDArray[np.int64],
+) -> int | NDArray[np.uint8] | NDArray[np.int64]:
     """What the compiled entry points should receive for ``arr``."""
     return arr.ctypes.data if JIT_ENABLED else arr

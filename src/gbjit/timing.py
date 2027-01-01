@@ -15,6 +15,9 @@ all earlier accesses in the same instruction have been delivered.
 
 from __future__ import annotations
 
+import numpy as np
+from numpy.typing import NDArray
+
 from ._jit import jit, jit_inline
 from .apu import apu_step
 from .mmu import rb, wb
@@ -41,7 +44,13 @@ from .timer import timer_step
 
 
 @jit_inline
-def dma_step(m, rom, ram, s, cycles):
+def dma_step(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    cycles: int,
+) -> None:
     """Advance OAM DMA by ``cycles`` CPU T-cycles (one byte per 4 T-cycles)."""
     if s[DMA_ACTIVE] == 0 and s[DMA_PENDING] == 0:
         return
@@ -70,7 +79,7 @@ def dma_step(m, rom, ram, s, cycles):
 
 
 @jit_inline
-def serial_step(m, s, cycles):
+def serial_step(m: NDArray[np.uint8], s: NDArray[np.int64], cycles: int) -> None:
     """Advance an active internal-clock serial transfer on falling edges of DIV bit 8."""
     rem = int(s[SERIAL_BITS])
     if rem <= 0:
@@ -91,7 +100,13 @@ def serial_step(m, s, cycles):
 
 
 @jit_inline
-def deliver(m, rom, ram, s, cycles):
+def deliver(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    cycles: int,
+) -> None:
     """Advance every peripheral by ``cycles`` T-cycles."""
     if cycles > 0:
         dma_step(m, rom, ram, s, cycles)
@@ -103,7 +118,9 @@ def deliver(m, rom, ram, s, cycles):
 
 
 @jit
-def sync_now(m, rom, ram, s):
+def sync_now(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> None:
     """Give the peripherals the cycles consumed so far in this instruction."""
     n = s[ELAPSED] - s[SYNCED]
     if n > 0:
@@ -112,7 +129,13 @@ def sync_now(m, rom, ram, s):
 
 
 @jit
-def cread(m, rom, ram, s, a):
+def cread(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    a: int,
+) -> int:
     """CPU read: one machine cycle."""
     blocked = False
     if a >= 0x8000:
@@ -131,7 +154,14 @@ def cread(m, rom, ram, s, a):
 
 
 @jit
-def cwrite(m, rom, ram, s, a, v):
+def cwrite(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    a: int,
+    v: int,
+) -> None:
     """CPU write: one machine cycle."""
     blocked = False
     if a >= 0x8000:
@@ -150,13 +180,19 @@ def cwrite(m, rom, ram, s, a, v):
 
 
 @jit_inline
-def tick(s):
+def tick(s: NDArray[np.int64]) -> None:
     """An internal machine cycle with no bus access."""
     s[ELAPSED] += 4
 
 
 @jit_inline
-def finish(m, rom, ram, s, cycles):
+def finish(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    cycles: int,
+) -> None:
     """End of instruction: deliver whatever has not been delivered yet."""
     n = cycles - s[SYNCED]
     s[ELAPSED] = 0

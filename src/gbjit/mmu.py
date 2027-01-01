@@ -9,6 +9,9 @@ arithmetic.
 
 from __future__ import annotations
 
+import numpy as np
+from numpy.typing import NDArray
+
 from ._jit import i64, jit, jit_inline
 from .apu import apu_read, apu_write, wave_ram_write
 from .ppu import lcd_off, lcd_on, update_stat
@@ -55,7 +58,7 @@ from .timer import div_reset, tac_write, tima_write, tma_write
 
 
 @jit
-def mbc_update(s):
+def mbc_update(s: NDArray[np.int64]) -> None:
     """Recompute bank offsets after any banking-register write."""
     kind = int(s[MBC_KIND])
     banks = int(s[ROM_BANKS])
@@ -94,7 +97,7 @@ def mbc_update(s):
 
 
 @jit
-def mbc_write(s, a, v):
+def mbc_write(s: NDArray[np.int64], a: int, v: int) -> None:
     kind = int(s[MBC_KIND])
     if kind == 0:
         return
@@ -127,7 +130,7 @@ def mbc_write(s, a, v):
 
 
 @jit
-def io_read(m, s, a):
+def io_read(m: NDArray[np.uint8], s: NDArray[np.int64], a: int) -> int:
     if a == 0xFF00:
         sel = i64(m[0xFF00]) & 0x30
         joy = int(s[JOY])
@@ -179,7 +182,7 @@ def io_read(m, s, a):
 
 
 @jit_inline
-def _wram_read(m, s, a):
+def _wram_read(m: NDArray[np.uint8], s: NDArray[np.int64], a: int) -> int:
     bank = int(s[SVBK])
     if bank >= 2:
         return i64(m[WRAM_EXTRA_BASE + (bank - 2) * 0x1000 + (a - 0xD000)])
@@ -187,7 +190,7 @@ def _wram_read(m, s, a):
 
 
 @jit_inline
-def _wram_write(m, s, a, v):
+def _wram_write(m: NDArray[np.uint8], s: NDArray[np.int64], a: int, v: int) -> None:
     bank = int(s[SVBK])
     if bank >= 2:
         m[WRAM_EXTRA_BASE + (bank - 2) * 0x1000 + (a - 0xD000)] = v
@@ -196,7 +199,13 @@ def _wram_write(m, s, a, v):
 
 
 @jit_inline
-def rb(m, rom, ram, s, a):
+def rb(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    a: int,
+) -> int:
     if a < 0x4000:
         return i64(rom[int(s[ROM0_OFF]) + a])
     if a < 0x8000:
@@ -228,7 +237,9 @@ def rb(m, rom, ram, s, a):
 
 
 @jit
-def _hdma_copy_block(m, rom, ram, s):
+def _hdma_copy_block(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> None:
     src = int(s[HDMA_SRC]) & 0xFFFF
     dst = 0x8000 | (int(s[HDMA_DST]) & 0x1FF0)
     vbk = int(s[VBK])
@@ -244,7 +255,9 @@ def _hdma_copy_block(m, rom, ram, s):
 
 
 @jit
-def hdma_step(m, rom, ram, s):
+def hdma_step(
+    m: NDArray[np.uint8], rom: NDArray[np.uint8], ram: NDArray[np.uint8], s: NDArray[np.int64]
+) -> None:
     s[HDMA_PENDING] = 0
     if not s[HDMA_ACTIVE]:
         return
@@ -257,7 +270,14 @@ def hdma_step(m, rom, ram, s):
 
 
 @jit
-def io_write(m, rom, ram, s, a, v):
+def io_write(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    a: int,
+    v: int,
+) -> None:
     if a == 0xFF00:
         m[a] = v & 0x30
     elif a == 0xFF02:
@@ -367,7 +387,14 @@ def io_write(m, rom, ram, s, a, v):
 
 
 @jit
-def wb(m, rom, ram, s, a, v):
+def wb(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+    a: int,
+    v: int,
+) -> None:
     v &= 0xFF
     if a < 0x8000:
         mbc_write(s, a, v)

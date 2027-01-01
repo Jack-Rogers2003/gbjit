@@ -9,6 +9,9 @@ register or the latch, so the clock costs the hot loop nothing.
 
 from __future__ import annotations
 
+import numpy as np
+from numpy.typing import NDArray
+
 from ._jit import jit
 from .state import (
     CYCLES,
@@ -34,7 +37,7 @@ CARRY = 0x80
 
 
 @jit
-def rtc_add_seconds(s, secs):
+def rtc_add_seconds(s: NDArray[np.int64], secs: int) -> None:
     """Add ``secs`` seconds, normalising every field and setting the sticky
     carry flag when the 9-bit day counter overflows."""
     total = secs + int(s[RTC_S]) + 60 * (int(s[RTC_M]) + 60 * (int(s[RTC_H]) + 24 * int(s[RTC_D])))
@@ -50,7 +53,7 @@ def rtc_add_seconds(s, secs):
 
 
 @jit
-def rtc_sync(s):
+def rtc_sync(s: NDArray[np.int64]) -> None:
     """Bring the clock up to date with the emulated cycle counter."""
     now = int(s[CYCLES])
     delta = now - int(s[RTC_LAST])
@@ -65,7 +68,7 @@ def rtc_sync(s):
 
 
 @jit
-def rtc_latch(s, v):
+def rtc_latch(s: NDArray[np.int64], v: int) -> None:
     """Writing 0x00 then 0x01 freezes a snapshot of the clock for reading."""
     prev = int(s[RTC_LATCH_PREV])
     s[RTC_LATCH_PREV] = v
@@ -80,7 +83,7 @@ def rtc_latch(s, v):
 
 
 @jit
-def rtc_read(s):
+def rtc_read(s: NDArray[np.int64]) -> int:
     sel = int(s[RTC_SEL])
     if sel < 0 or sel > 4:
         return 0xFF
@@ -88,7 +91,7 @@ def rtc_read(s):
 
 
 @jit
-def rtc_write(s, v):
+def rtc_write(s: NDArray[np.int64], v: int) -> None:
     rtc_sync(s)
     sel = int(s[RTC_SEL])
     if sel == 0:

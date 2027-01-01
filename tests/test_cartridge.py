@@ -5,7 +5,7 @@ import pytest
 from gbjit import Cartridge, CartridgeError, GameBoy, build_rom
 
 
-def test_parse_header_fields():
+def test_parse_header_fields() -> None:
     cart = Cartridge.parse(build_rom(b"", cart_type=0x03, rom_banks=8, ram_code=2, title="HELLO"))
     assert cart.title == "HELLO"
     assert cart.mbc == 1 and cart.has_battery
@@ -14,7 +14,7 @@ def test_parse_header_fields():
     assert len(cart.sha256) == 64
 
 
-def test_bad_header_checksum_is_reported_not_fatal():
+def test_bad_header_checksum_is_reported_not_fatal() -> None:
     rom = bytearray(build_rom(b""))
     rom[0x14D] ^= 0xFF
     assert not Cartridge.parse(bytes(rom)).header_checksum_ok
@@ -26,17 +26,17 @@ def test_bad_header_checksum_is_reported_not_fatal():
     [b"", b"\x00" * 100, build_rom(b"", cart_type=0xFC)],
     ids=["empty", "too-small", "unsupported-mapper"],
 )
-def test_invalid_roms_raise(data):
+def test_invalid_roms_raise(data: bytes) -> None:
     with pytest.raises(CartridgeError):
         Cartridge.parse(data)
 
 
-def test_oversized_rom_rejected():
+def test_oversized_rom_rejected() -> None:
     with pytest.raises(CartridgeError):
         Cartridge.parse(b"\x00" * (8 * 1024 * 1024 + 1))
 
 
-def test_non_power_of_two_rom_is_padded():
+def test_non_power_of_two_rom_is_padded() -> None:
     rom = build_rom(b"", rom_banks=2) + b"\x00" * 0x4000  # 48 KiB
     assert Cartridge.parse(rom).rom_banks == 4
     GameBoy(rom)

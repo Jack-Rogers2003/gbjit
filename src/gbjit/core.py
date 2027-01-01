@@ -11,6 +11,9 @@ rest of the core calls.
 
 from __future__ import annotations
 
+import numpy as np
+from numpy.typing import NDArray
+
 from ._jit import jit
 from ._views import i64_view, u8_view
 from .cpu import cpu_step
@@ -19,7 +22,12 @@ from .state import CYCLES, CYCLES_PER_FRAME, FRAME_READY, HDMA_PENDING, MEM_SIZE
 
 
 @jit
-def step(m, rom, ram, s):
+def step(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+) -> int:
     """Run one instruction. The timer, PPU and APU advance as it executes."""
     cycles = cpu_step(m, rom, ram, s)
     if s[HDMA_PENDING]:
@@ -29,7 +37,12 @@ def step(m, rom, ram, s):
 
 
 @jit
-def _run_frame(m, rom, ram, s):
+def _run_frame(
+    m: NDArray[np.uint8],
+    rom: NDArray[np.uint8],
+    ram: NDArray[np.uint8],
+    s: NDArray[np.int64],
+) -> int:
     s[FRAME_READY] = 0
     budget = (CYCLES_PER_FRAME + 456) << int(s[SPEED])
     done = 0
@@ -39,7 +52,14 @@ def _run_frame(m, rom, ram, s):
 
 
 @jit
-def run_frame(hm, hrom, hram, hs, rom_n, ram_n):
+def run_frame(
+    hm: int | NDArray[np.uint8],
+    hrom: int | NDArray[np.uint8],
+    hram: int | NDArray[np.uint8],
+    hs: int | NDArray[np.int64],
+    rom_n: int,
+    ram_n: int,
+) -> int:
     """Emulate until the next VBlank (or one frame's worth of cycles when the
     LCD is off). Returns the number of T-cycles executed."""
     m = u8_view(hm, MEM_SIZE)
@@ -50,7 +70,15 @@ def run_frame(hm, hrom, hram, hs, rom_n, ram_n):
 
 
 @jit
-def run_frames(hm, hrom, hram, hs, rom_n, ram_n, n):
+def run_frames(
+    hm: int | NDArray[np.uint8],
+    hrom: int | NDArray[np.uint8],
+    hram: int | NDArray[np.uint8],
+    hs: int | NDArray[np.int64],
+    rom_n: int,
+    ram_n: int,
+    n: int,
+) -> int:
     """Run ``n`` frames back-to-back without returning to Python."""
     m = u8_view(hm, MEM_SIZE)
     rom = u8_view(hrom, rom_n)
@@ -63,7 +91,15 @@ def run_frames(hm, hrom, hram, hs, rom_n, ram_n, n):
 
 
 @jit
-def run_instructions(hm, hrom, hram, hs, rom_n, ram_n, n):
+def run_instructions(
+    hm: int | NDArray[np.uint8],
+    hrom: int | NDArray[np.uint8],
+    hram: int | NDArray[np.uint8],
+    hs: int | NDArray[np.int64],
+    rom_n: int,
+    ram_n: int,
+    n: int,
+) -> int:
     """Run ``n`` instructions (used by unit tests)."""
     m = u8_view(hm, MEM_SIZE)
     rom = u8_view(hrom, rom_n)

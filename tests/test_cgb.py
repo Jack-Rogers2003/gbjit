@@ -25,14 +25,14 @@ def set_obj_color(gb: GameBoy, pal: int, idx: int, rgb555: int) -> None:
     gb.write(0xFF6B, (rgb555 >> 8) & 0xFF)
 
 
-def test_cgb_enhanced_cartridge_boots_in_cgb_mode():
+def test_cgb_enhanced_cartridge_boots_in_cgb_mode() -> None:
     gb = cgb(cgb_only=False, cgb_supported=True)
     assert gb.reg("A") == 0x11
     assert gb.cartridge.cgb_supported
     assert not gb.cartridge.cgb_only
 
 
-def test_vram_banking_isolates_banks_0_and_1():
+def test_vram_banking_isolates_banks_0_and_1() -> None:
     gb = cgb()
     gb.write(0xFF40, 0x11)  # LCD off for unrestricted VRAM access
     gb.write(0xFF4F, 0)
@@ -46,7 +46,7 @@ def test_vram_banking_isolates_banks_0_and_1():
     assert gb.read(0x8000) == 0xAA
 
 
-def test_wram_banking_and_echo_ram():
+def test_wram_banking_and_echo_ram() -> None:
     gb = cgb()
     gb.write(0xC000, 0x11)  # bank 0
     gb.write(0xFF70, 0)  # 0 maps to bank 1
@@ -61,7 +61,7 @@ def test_wram_banking_and_echo_ram():
     assert gb.read(0xD000) == 0x22
 
 
-def test_cgb_bg_palettes_vram_bank1_tile_and_flip():
+def test_cgb_bg_palettes_vram_bank1_tile_and_flip() -> None:
     gb = cgb()
     gb.write(0xFF40, 0x11)  # LCD off
     # Palette 2, color 1 = pure red (rgb555 = 0x001F -> R=255, G=0, B=0)
@@ -83,7 +83,7 @@ def test_cgb_bg_palettes_vram_bank1_tile_and_flip():
     assert tuple(rgb[0, 0]) == (255, 255, 255)  # default palette color 0
 
 
-def test_cgb_oam_priority_vs_opri_and_bg_priority():
+def test_cgb_oam_priority_vs_opri_and_bg_priority() -> None:
     gb = cgb()
     gb.write(0xFF40, 0x11)
     set_bg_color(gb, 0, 1, 0x03E0)  # green
@@ -117,7 +117,7 @@ def test_cgb_oam_priority_vs_opri_and_bg_priority():
     assert tuple(gb.rgb()[0, 4]) == (0, 0, 255)
 
 
-def test_cgb_gdma_and_hblank_dma():
+def test_cgb_gdma_and_hblank_dma() -> None:
     gb = cgb()
     gb.write(0xFF40, 0x11)
     # Fill WRAM bank 2 at $D000..$D01F with 0x5A

@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import json
 import time
+from typing import TypedDict
 
 from .emulator import GameBoy
 from .romtools import build_workload_rom
 from .state import CYCLES_PER_FRAME
 
 
-def measure(rom: bytes | None = None, frames: int = 600) -> dict[str, float]:
+class Measurement(TypedDict):
+    frames: int
+    seconds: float
+    fps: float
+    mhz: float
+    realtime_factor: float
+
+
+def measure(rom: bytes | None = None, frames: int = 600) -> Measurement:
     """Time ``frames`` frames, excluding compilation (a short warm-up runs first)."""
     gb = GameBoy(rom if rom is not None else build_workload_rom())
     gb.run_frames(2)  # triggers / loads compilation

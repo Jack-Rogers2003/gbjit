@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -124,7 +124,7 @@ class LoadRequest(BaseModel):
     state_id: str
 
 
-PNG: dict[int | str, dict[str, Any]] = {
+PNG: dict[int | str, dict[str, object]] = {
     200: {"content": {"image/png": {}}, "description": "PNG image"}
 }
 
@@ -211,7 +211,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = run_headless(
             storage.read_rom(rom_id), max_frames=frames, stop_on_verdict=until_verdict
         )
-        return RunResult(**result.to_dict())
+        return RunResult(
+            status=result.status,
+            frames=result.frames,
+            serial=result.serial,
+            seconds=result.seconds,
+            fps=result.fps,
+            realtime_factor=result.realtime_factor,
+            screen_sha256=result.screen_sha256,
+        )
 
     @app.get("/roms/{rom_id}/screenshot", responses=PNG)
     def screenshot(

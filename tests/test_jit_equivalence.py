@@ -20,7 +20,7 @@ print(json.dumps([gb.screen_hash(), gb.cycles, gb.reg("HL"), gb.reg("AF"), gb.pc
 """
 
 
-def test_interpreted_and_compiled_runs_match():
+def test_interpreted_and_compiled_runs_match() -> None:
     gb = GameBoy(build_workload_rom())
     gb.run_frames(2)
     compiled = [gb.screen_hash(), gb.cycles, gb.reg("HL"), gb.reg("AF"), gb.pc]

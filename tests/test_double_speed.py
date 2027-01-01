@@ -18,7 +18,7 @@ def cgb(code: bytes = SPIN) -> GameBoy:
     return gb
 
 
-def test_dmg_cartridges_have_no_speed_register():
+def test_dmg_cartridges_have_no_speed_register() -> None:
     gb = GameBoy(build_rom(SWITCH))
     gb.set_reg("PC", 0x0150)
     assert gb.read(0xFF4D) == 0xFF
@@ -27,19 +27,19 @@ def test_dmg_cartridges_have_no_speed_register():
     assert gb.reg("A") == 0x01  # DMG boot value
 
 
-def test_cgb_only_cartridges_boot_as_a_cgb():
+def test_cgb_only_cartridges_boot_as_a_cgb() -> None:
     gb = cgb()
     assert gb.reg("A") == 0x11
     assert gb.read(0xFF4D) == 0x7E  # normal speed, nothing armed
 
 
-def test_stop_without_arming_does_not_switch():
+def test_stop_without_arming_does_not_switch() -> None:
     gb = cgb(bytes([0x10, 0x00]) + SPIN)
     gb.step(3)
     assert gb.s[SPEED] == 0
 
 
-def test_stop_switches_speed_when_armed():
+def test_stop_switches_speed_when_armed() -> None:
     gb = cgb(SWITCH)
     gb.step(2)  # ld a,1 ; ldh (KEY1),a
     assert gb.read(0xFF4D) == 0x7F  # armed
@@ -49,7 +49,7 @@ def test_stop_switches_speed_when_armed():
     assert gb.s[SPEED] == 1
 
 
-def test_a_second_switch_returns_to_normal_speed():
+def test_a_second_switch_returns_to_normal_speed() -> None:
     gb = cgb(SWITCH)
     gb.step(3)
     assert gb.s[SPEED] == 1
@@ -58,7 +58,7 @@ def test_a_second_switch_returns_to_normal_speed():
     assert gb.s[SPEED] == 0
 
 
-def test_frames_take_twice_the_cpu_cycles_in_double_speed():
+def test_frames_take_twice_the_cpu_cycles_in_double_speed() -> None:
     gb = cgb(SWITCH)
     gb.step(3)
     gb.run_frame()  # align to a frame boundary
@@ -67,7 +67,7 @@ def test_frames_take_twice_the_cpu_cycles_in_double_speed():
     assert abs((gb.cycles - start) / 10 - 140448) < 40
 
 
-def test_audio_still_runs_at_real_time_in_double_speed():
+def test_audio_still_runs_at_real_time_in_double_speed() -> None:
     gb = cgb(SWITCH)
     gb.step(3)
     gb.run_frame()
@@ -76,7 +76,7 @@ def test_audio_still_runs_at_real_time_in_double_speed():
     assert abs(len(samples) - 60 * 738.3) < 40  # one second of *PPU* time, not CPU time
 
 
-def test_timer_counts_cpu_cycles_at_either_speed():
+def test_timer_counts_cpu_cycles_at_either_speed() -> None:
     def ticks(fast: bool) -> int:
         gb = cgb(SWITCH if fast else SPIN)
         if fast:
@@ -90,7 +90,7 @@ def test_timer_counts_cpu_cycles_at_either_speed():
     assert ticks(False) == ticks(True) == 30
 
 
-def test_speed_survives_save_state():
+def test_speed_survives_save_state() -> None:
     gb = cgb(SWITCH)
     gb.step(3)
     blob = gb.save_state()

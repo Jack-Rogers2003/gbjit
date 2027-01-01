@@ -7,7 +7,9 @@ from __future__ import annotations
 import json
 import time
 from collections import deque
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias, TypeGuard, cast
 
 import numpy as np
 
@@ -16,9 +18,14 @@ from .emulator import GameBoy
 from .precompile import EXPECTED_TEXT, CompileAborted, ensure_compiled
 from .state import BUTTONS as BUTTON_BITS
 
-FRAME_RATE = 4194304 / 70224  # ~59.7275 Hz
+if TYPE_CHECKING:
+    import pygame
 
-KEYMAP = {
+FRAME_RATE = 4194304 / 70224  # ~59.7275 Hz
+Button: TypeAlias = Literal["right", "left", "up", "down", "a", "b", "start", "select"]
+ControlAction: TypeAlias = Button | Literal["rewind"]
+
+KEYMAP: dict[str, ControlAction] = {
     "right": "right",
     "left": "left",
     "up": "up",
@@ -30,16 +37,88 @@ KEYMAP = {
     "right shift": "select",
     "r": "rewind",
 }
-GAME_BUTTONS = set(BUTTON_BITS)
+GAME_BUTTONS: frozenset[Button] = frozenset(
+    {"right", "left", "up", "down", "a", "b", "start", "select"}
+)
 REWIND_STRIDE = 6
 REWIND_SECONDS = 5
 
 
-BACKGROUND = (224, 248, 208)
-INK = (8, 24, 32)
+BACKGROUND: tuple[int, int, int] = (224, 248, 208)
+INK: tuple[int, int, int] = (8, 24, 32)
 
 
-def _keymap_from_config(path: Path | None) -> dict[str, str]:
+class _Joystick(Protocol):
+    def init(self) -> None: ...
+
+    def get_init(self) -> bool: ...
+
+    def get_numhats(self) -> int: ...
+
+    def get_hat(self, index: int) -> tuple[int, int]: ...
+
+    def get_numaxes(self) -> int: ...
+
+    def get_axis(self, index: int) -> float: ...
+
+    def get_numbuttons(self) -> int: ...
+
+    def get_button(self, index: int) -> bool: ...
+
+
+class _JoystickAPI(Protocol):
+    def get_count(self) -> int: ...
+
+    def Joystick(self, index: int) -> _Joystick: ...
+
+
+class _EventAPI(Protocol):
+    def get(self) -> Sequence[pygame.event.Event]: ...
+
+
+class _Font(Protocol):
+    def render(self, text: str, antialias: bool, color: tuple[int, int, int]) -> pygame.Surface: ...
+
+
+class _FontAPI(Protocol):
+    def Font(self, name: str | None, size: int) -> _Font: ...
+
+
+class _DrawAPI(Protocol):
+    def circle(
+        self,
+        surface: pygame.Surface,
+        color: tuple[int, int, int],
+        center: tuple[int, int],
+        radius: int,
+    ) -> object: ...
+
+
+class _DisplayAPI(Protocol):
+    def flip(self) -> None: ...
+
+
+class _CompileScreen(Protocol):
+    def __call__(self, elapsed: float, loading: bool = False) -> bool: ...
+
+
+class _PygameCompileAPI(Protocol):
+    QUIT: int
+    event: _EventAPI
+    font: _FontAPI
+    draw: _DrawAPI
+    display: _DisplayAPI
+
+
+class _PygameJoystickAPI(Protocol):
+    joystick: _JoystickAPI
+
+
+def _is_control_action(value: object) -> TypeGuard[ControlAction]:
+    return isinstance(value, str) and value in GAME_BUTTONS | {"rewind"}
+
+
+def _keymap_from_config(path: Path | None) -> dict[str, ControlAction]:
     if path is None:
         return KEYMAP.copy()
     try:
@@ -48,15 +127,18 @@ def _keymap_from_config(path: Path | None) -> dict[str, str]:
         raise SystemExit(f"cannot read keybindings {path}: {exc}") from None
     if not isinstance(config, dict):
         raise SystemExit("keybindings must be a JSON object mapping actions to key names")
-    result: dict[str, str] = {}
-    for action, keys in config.items():
-        if action not in GAME_BUTTONS | {"rewind"}:
-            raise SystemExit(f"unknown keybinding action {action!r}")
+    result: dict[str, ControlAction] = {}
+    for action_value, keys in config.items():
+        if not _is_control_action(action_value):
+            raise SystemExit(f"unknown keybinding action {action_value!r}")
+        action = action_value
         if isinstance(keys, str):
-            keys = [keys]
-        if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+            key_names = [keys]
+        elif isinstance(keys, list) and all(isinstance(key, str) for key in keys):
+            key_names = [key for key in keys if isinstance(key, str)]
+        else:
             raise SystemExit(f"keybinding for {action!r} must be a key name or list of key names")
-        for key in keys:
+        for key in key_names:
             normalized = key.strip().lower()
             if not normalized:
                 raise SystemExit(f"keybinding for {action!r} cannot be empty")
@@ -90,8 +172,8 @@ class RewindBuffer:
         return frame
 
 
-def _controller_controls(joysticks) -> set[str]:  # type: ignore[no-untyped-def]
-    controls: set[str] = set()
+def _controller_controls(joysticks: Sequence[_Joystick]) -> set[ControlAction]:
+    controls: set[ControlAction] = set()
     for joystick in joysticks:
         if not joystick.get_init():
             continue
@@ -125,7 +207,7 @@ def _controller_controls(joysticks) -> set[str]:  # type: ignore[no-untyped-def]
     return controls
 
 
-def _connected_joysticks(pygame, joysticks):  # type: ignore[no-untyped-def]
+def _connected_joysticks(pygame: _PygameJoystickAPI, joysticks: list[_Joystick]) -> list[_Joystick]:
     count = pygame.joystick.get_count()
     if len(joysticks) != count or any(not item.get_init() for item in joysticks):
         joysticks = []
@@ -136,7 +218,7 @@ def _connected_joysticks(pygame, joysticks):  # type: ignore[no-untyped-def]
     return joysticks
 
 
-def _compile_screen(pygame, window):  # type: ignore[no-untyped-def]
+def _compile_screen(pygame: _PygameCompileAPI, window: pygame.Surface) -> _CompileScreen:
     """Returns a callback that draws one frame of the compile-wait screen.
 
     It pumps window events every call, which is what keeps the operating system
@@ -161,7 +243,11 @@ def _compile_screen(pygame, window):  # type: ignore[no-untyped-def]
         for i in range(dots):
             fade = 1 - ((head - i) % dots) / dots  # the head is dark, the tail fades out
             angle = 2 * math.pi * i / dots - math.pi / 2
-            colour = tuple(int(b + (k - b) * fade) for b, k in zip(BACKGROUND, INK, strict=True))
+            colour = (
+                int(BACKGROUND[0] + (INK[0] - BACKGROUND[0]) * fade),
+                int(BACKGROUND[1] + (INK[1] - BACKGROUND[1]) * fade),
+                int(BACKGROUND[2] + (INK[2] - BACKGROUND[2]) * fade),
+            )
             size = max(2, int(radius / 4 * (0.5 + 0.5 * fade)))
             centre = (cx + int(radius * math.cos(angle)), cy + int(radius * math.sin(angle)))
             pygame.draw.circle(window, colour, centre, size)
@@ -200,7 +286,9 @@ def play(
     pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512, allowedchanges=0)
     pygame.init()
     pygame.joystick.init()
-    joysticks = _connected_joysticks(pygame, [])
+    pygame_joystick_api = cast(_PygameJoystickAPI, pygame)
+    pygame_compile_api = cast(_PygameCompileAPI, pygame)
+    joysticks = _connected_joysticks(pygame_joystick_api, [])
     audio = pygame.mixer.get_init() is not None
     channel = pygame.mixer.Channel(0) if audio else None
     size = (160 * scale, 144 * scale)
@@ -210,11 +298,11 @@ def play(
     # First run: compile in a child process while this window animates a spinner
     # and keeps answering the operating system's events.
     try:
-        ensure_compiled(_compile_screen(pygame, window))
+        ensure_compiled(_compile_screen(pygame_compile_api, window))
     except CompileAborted:
         pygame.quit()
         return
-    _compile_screen(pygame, window)(0.0, loading=True)
+    _compile_screen(pygame_compile_api, window)(0.0, loading=True)
 
     gb = GameBoy(rom_bytes)
     if gb.cartridge.has_battery and save_path.exists():
@@ -254,7 +342,7 @@ def play(
                         rewind = RewindBuffer()
                         rewind.reset(frame_number, gb.save_state())
 
-            joysticks = _connected_joysticks(pygame, joysticks)
+            joysticks = _connected_joysticks(pygame_joystick_api, joysticks)
             controls = {keymap[key] for key in held_keys}
             controls |= _controller_controls(joysticks)
             game_controls = controls & GAME_BUTTONS

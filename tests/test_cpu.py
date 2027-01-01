@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 
 import pytest
 
@@ -10,12 +11,12 @@ from gbjit import GameBoy, build_rom
 Z, N, H, C = 0x80, 0x40, 0x20, 0x10
 
 
-def test_ld_immediate_and_register_moves(asm):
+def test_ld_immediate_and_register_moves(asm: Callable[..., GameBoy]) -> None:
     gb = asm(bytes([0x06, 0x12, 0x0E, 0x34, 0x78, 0x51]), 4)  # ld b,12; ld c,34; ld a,b; ld d,c
     assert (gb.reg("A"), gb.reg("B"), gb.reg("C"), gb.reg("D")) == (0x12, 0x12, 0x34, 0x34)
 
 
-def test_ld_16bit_and_hl_indirect(asm):
+def test_ld_16bit_and_hl_indirect(asm: Callable[..., GameBoy]) -> None:
     # ld hl,$c000 ; ld (hl),$5a ; ld a,(hl) ; inc hl
     gb = asm(bytes([0x21, 0x00, 0xC0, 0x36, 0x5A, 0x7E, 0x23]), 4)
     assert gb.read(0xC000) == 0x5A
@@ -23,14 +24,14 @@ def test_ld_16bit_and_hl_indirect(asm):
     assert gb.reg("HL") == 0xC001
 
 
-def test_hl_post_increment_and_decrement(asm):
+def test_hl_post_increment_and_decrement(asm: Callable[..., GameBoy]) -> None:
     # ld hl,$c010 ; ld a,7 ; ld (hl+),a ; ld (hl-),a
     gb = asm(bytes([0x21, 0x10, 0xC0, 0x3E, 0x07, 0x22, 0x32]), 4)
     assert gb.read(0xC010) == 7 and gb.read(0xC011) == 7
     assert gb.reg("HL") == 0xC010
 
 
-def test_ldh_and_ld_c(asm):
+def test_ldh_and_ld_c(asm: Callable[..., GameBoy]) -> None:
     # ld a,$99 ; ldh ($80),a ; ld c,$81 ; ld (c),a
     gb = asm(bytes([0x3E, 0x99, 0xE0, 0x80, 0x0E, 0x81, 0xE2]), 4)
     assert gb.read(0xFF80) == 0x99 and gb.read(0xFF81) == 0x99
@@ -57,7 +58,7 @@ def reference_alu(op: int, a: int, v: int, carry: int) -> tuple[int, int]:
 
 
 @pytest.mark.parametrize("op", range(8))
-def test_alu_matches_reference_model(op):
+def test_alu_matches_reference_model(op: int) -> None:
     rng = random.Random(1234 + op)
     gb = GameBoy(build_rom(bytes([0x80 | (op << 3) | 0])))  # <alu> A,B
     for _ in range(300):
@@ -71,14 +72,14 @@ def test_alu_matches_reference_model(op):
         assert (gb.reg("A"), gb.reg("F")) == (want_a, want_f), (op, a, v, carry)
 
 
-def test_inc_dec_preserve_carry(asm):
+def test_inc_dec_preserve_carry(asm: Callable[..., GameBoy]) -> None:
     gb = asm(bytes([0x04]), 1, B=0xFF, F=C)  # inc b
     assert gb.reg("B") == 0 and gb.reg("F") == Z | H | C
     gb = asm(bytes([0x05]), 1, B=0x10, F=C)  # dec b
     assert gb.reg("B") == 0x0F and gb.reg("F") == N | H | C
 
 
-def test_daa_after_bcd_addition(asm):
+def test_daa_after_bcd_addition(asm: Callable[..., GameBoy]) -> None:
     # 15 + 27 = 42 in BCD
     gb = asm(bytes([0x3E, 0x15, 0xC6, 0x27, 0x27]), 3)
     assert gb.reg("A") == 0x42
@@ -87,7 +88,7 @@ def test_daa_after_bcd_addition(asm):
     assert gb.reg("A") == 0x00 and gb.reg("F") & C
 
 
-def test_rotates_and_cb_ops(asm):
+def test_rotates_and_cb_ops(asm: Callable[..., GameBoy]) -> None:
     gb = asm(bytes([0xCB, 0x37]), 1, A=0xF1)  # swap a
     assert gb.reg("A") == 0x1F
     gb = asm(bytes([0xCB, 0x7C]), 1, H=0x80)  # bit 7,h
@@ -98,12 +99,12 @@ def test_rotates_and_cb_ops(asm):
     assert gb.reg("A") == 0x0B and gb.reg("F") == C
 
 
-def test_cb_on_hl_memory(asm):
+def test_cb_on_hl_memory(asm: Callable[..., GameBoy]) -> None:
     gb = asm(bytes([0x21, 0x00, 0xC0, 0x36, 0x01, 0xCB, 0x26]), 3)  # sla (hl)
     assert gb.read(0xC000) == 0x02
 
 
-def test_sixteen_bit_arithmetic_flags(asm):
+def test_sixteen_bit_arithmetic_flags(asm: Callable[..., GameBoy]) -> None:
     gb = asm(bytes([0x09]), 1, HL=0x0FFF, BC=0x0001, F=0)  # add hl,bc
     assert gb.reg("HL") == 0x1000 and gb.reg("F") == H
     gb = asm(bytes([0x09]), 1, HL=0xFFFF, BC=0x0001, F=0)
@@ -114,12 +115,12 @@ def test_sixteen_bit_arithmetic_flags(asm):
     assert gb.reg("HL") == 0x0101 and gb.reg("F") == H | C
 
 
-def test_push_pop_af_masks_low_flag_bits(asm):
+def test_push_pop_af_masks_low_flag_bits(asm: Callable[..., GameBoy]) -> None:
     gb = asm(bytes([0xC5, 0xF1]), 2, BC=0x12FF)  # push bc ; pop af
     assert gb.reg("A") == 0x12 and gb.reg("F") == 0xF0
 
 
-def test_call_ret_and_stack_pointer(asm):
+def test_call_ret_and_stack_pointer(asm: Callable[..., GameBoy]) -> None:
     # call $0160 ; (at $0160) ret
     gb = GameBoy(build_rom(bytes([0xCD, 0x60, 0x01]), extra={0x160: b"\xc9"}))
     gb.set_reg("PC", CODE_START)
@@ -129,7 +130,7 @@ def test_call_ret_and_stack_pointer(asm):
     assert gb.pc == CODE_START + 3 and gb.reg("SP") == 0xFFFE
 
 
-def test_rst_jumps_to_vector(asm):
+def test_rst_jumps_to_vector(asm: Callable[..., GameBoy]) -> None:
     gb = asm(bytes([0xFF]), 1)  # rst $38
     assert gb.pc == 0x0038
 
@@ -142,7 +143,9 @@ def test_rst_jumps_to_vector(asm):
         (bytes([0xC4, 0x00, 0x02]), 0, 0x0200, 24, 12),  # call nz
     ],
 )
-def test_conditional_cycle_counts(code, flags, taken_pc, cycles_taken, cycles_not):
+def test_conditional_cycle_counts(
+    code: bytes, flags: int, taken_pc: int, cycles_taken: int, cycles_not: int
+) -> None:
     gb = GameBoy(build_rom(code))
     gb.set_reg("PC", CODE_START)
     gb.set_reg("F", flags)  # NZ true
@@ -168,14 +171,14 @@ def test_conditional_cycle_counts(code, flags, taken_pc, cycles_taken, cycles_no
         (bytes([0xCB, 0x46]), 12),
     ],
 )
-def test_instruction_cycle_counts(code, cycles):
+def test_instruction_cycle_counts(code: bytes, cycles: int) -> None:
     gb = GameBoy(build_rom(code))
     gb.set_reg("PC", CODE_START)
     gb.set_reg("HL", 0xC000)
     assert gb.cpu_only_step() == cycles
 
 
-def test_ei_takes_effect_after_next_instruction():
+def test_ei_takes_effect_after_next_instruction() -> None:
     # ei ; nop ; nop   with a pending VBlank interrupt
     gb = GameBoy(build_rom(bytes([0xFB, 0x00, 0x00])))
     gb.set_reg("PC", CODE_START)
@@ -190,7 +193,7 @@ def test_ei_takes_effect_after_next_instruction():
     assert not gb.ime and gb.read(0xFF0F) & 1 == 0
 
 
-def test_interrupt_priority_lowest_bit_first():
+def test_interrupt_priority_lowest_bit_first() -> None:
     gb = GameBoy(build_rom(b"\x00"))
     gb.set_reg("PC", CODE_START)
     gb.s[10] = 1  # IME
@@ -200,7 +203,7 @@ def test_interrupt_priority_lowest_bit_first():
     assert gb.pc == 0x0050
 
 
-def test_halt_wakes_on_interrupt_and_resumes():
+def test_halt_wakes_on_interrupt_and_resumes() -> None:
     gb = GameBoy(build_rom(bytes([0x76, 0x3C])))  # halt ; inc a
     gb.set_reg("PC", CODE_START)
     gb.set_reg("A", 0)
@@ -215,7 +218,7 @@ def test_halt_wakes_on_interrupt_and_resumes():
     assert gb.reg("A") == 1
 
 
-def test_halt_bug_repeats_next_byte():
+def test_halt_bug_repeats_next_byte() -> None:
     # IME=0 with an interrupt already pending: HALT does not halt and the
     # following byte is executed twice.
     gb = GameBoy(build_rom(bytes([0x76, 0x3C])))  # halt ; inc a
