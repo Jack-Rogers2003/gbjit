@@ -53,10 +53,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tests/roms
-          key: test-roms-${{ hashFiles('scripts/fetch_test_roms.sh') }}
+          key: test-roms-${{ hashFiles('scripts/fetch_test_roms.py') }}
       - name: Download community test ROMs
         if: steps.roms-cache.outputs.cache-hit != 'true'
-        run: bash scripts/fetch_test_roms.sh
+        run: python3 scripts/fetch_test_roms.py
       - run: uv sync --locked --all-extras
       - name: Run full pytest suite
         run: uv run pytest -q

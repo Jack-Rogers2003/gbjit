@@ -60,7 +60,7 @@ Battery-backed cartridge RAM is saved next to the ROM as `.sav` and reloaded aut
 ### Run the hardware test ROMs
 
 ```bash
-./scripts/fetch_test_roms.sh                 # downloads community test ROMs into tests/roms/
+uv run python scripts/fetch_test_roms.py     # downloads community test ROMs into tests/roms/
 uv run gbjit test $(ls tests/roms/*.gb | grep -v dmg-acid2) -v
 ```
 
@@ -290,7 +290,7 @@ Targets both the original DMG Game Boy and Game Boy Color (CGB). Honest scope:
 
 ```bash
 uv run pytest            # 320+ tests (including hardware ROMs if fetched), about 10 s once compiled
-uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
+uv run pytest -m blargg  # real hardware test ROMs (after uv run python scripts/fetch_test_roms.py)
 ```
 
 | Layer | What it covers |

@@ -20,7 +20,7 @@ types:
 check: lint types test
 
 roms:
-	bash scripts/fetch_test_roms.sh
+	uv run python scripts/fetch_test_roms.py
 
 test-roms: roms
 	uv run gbjit test $$(ls tests/roms/*.gb | grep -v dmg-acid2) --max-frames 6000 -v
