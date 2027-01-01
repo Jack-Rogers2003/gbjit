@@ -23,8 +23,8 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 - **A real backend, not just a toy loop.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
 - **CI that proves things.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.10-3.12 test matrix, hardware test ROMs, and a container build with a live smoke test.
-- **Live browser demo (GitHub Pages).** At deploy time, [`scripts/build_wasm.py`](scripts/build_wasm.py) lowers the exact Numba `@njit` LLVM IR of `core.run_frame` to `wasm32` (`core.wasm`, never checked into git) and serves it with [`docs/index.html`](docs/index.html) for 60 fps in-browser play with WebAudio and ROM upload.
-- **~280 tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
+- **Live browser demo (GitHub Pages).** At deploy time, [`scripts/build_wasm.py`](scripts/build_wasm.py) lowers the exact Numba `@njit` LLVM IR of `core.run_frame` to `wasm32` (`core.wasm`, never checked into git) and serves it with [`docs/index.html`](docs/index.html) for 60 fps in-browser play of `.gb`/`.gbc` ROMs with `AudioWorklet` WebAudio, a built-in demo ROM, IndexedDB `.sav` SRAM and save-state persistence, touch controls, remappable keyboard bindings, and gamepad support.
+- **320+ tests**, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
 
@@ -153,7 +153,7 @@ Configuration is via environment variables: `GBJIT_DATA_DIR`, `GBJIT_MAX_SESSION
 ```mermaid
 flowchart LR
     subgraph Frontends
-        CLI["CLI: play / test / bench / serve"]
+        CLI["CLI: play / test / record / bench / info / serve"]
         API["FastAPI service"]
         PG["pygame window"]
     end
@@ -194,7 +194,8 @@ flowchart LR
 | `core.py` | The frame loops. The only functions Python calls in the hot path |
 | `_views.py` | Zero-overhead array views (see below) |
 | `emulator.py` | `GameBoy`: Python-facing wrapper, save states, input, DMG LUT / CGB RGB output |
-| `headless.py`, `cli.py`, `display.py` | Test runner, command line, pygame front-end |
+| `headless.py`, `mooneye.py`, `cli.py`, `display.py` | Blargg/serial test runner, Mooneye register-verdict runner, CLI, pygame front-end |
+| `precompile.py`, `_cache.py`, `_jit.py` | Child-process first-run compilation with spinner, source-hashed cache dir, JIT decorators |
 | `service/` | REST API, SQLite/blob storage, session manager |
 
 ## Performance
@@ -288,7 +289,7 @@ Targets both the original DMG Game Boy and Game Boy Color (CGB). Honest scope:
 ## Testing
 
 ```bash
-uv run pytest            # ~280 tests, about 10 s once compiled
+uv run pytest            # 320+ tests (including hardware ROMs if fetched), about 10 s once compiled
 uv run pytest -m blargg  # real hardware test ROMs (after ./scripts/fetch_test_roms.sh)
 ```
 
@@ -312,11 +313,11 @@ Test ROMs are downloaded by a script and never committed.
 
 ## Continuous integration
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs three parallel stages gated on lint:
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four parallel stages gated on lint:
 
 1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`, all via `uv run` against the committed `uv.lock`.
-2. **Test suite** on Python 3.10, 3.11 and 3.12: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite (with zero skipped tests) plus `gbjit test` on Python 3.12.
-3. **Benchmark report**: runs `benchmarks/bench.py --all --llvm-summary` across DMG and CGB workloads and publishes the Markdown table and LLVM IR summary to the job summary.
+2. **Test suite** on Python 3.10, 3.11 and 3.12: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite plus `gbjit test` on Python 3.12.
+3. **Benchmark report**: runs `benchmarks/bench.py --all --frames 200 --baseline-frames 2 --threads 2 --llvm-summary` across DMG and CGB workloads and publishes the Markdown table and LLVM IR summary to the job summary.
 4. **WASM build**: verifies `scripts/build_wasm.py` compiles and links `core.wasm` from Numba's LLVM IR via `llc` + `wasm-ld`.
 5. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.
 
@@ -326,13 +327,13 @@ Separately, [`.github/workflows/pages.yml`](.github/workflows/pages.yml) builds 
 
 ```
 src/gbjit/
-  cpu.py  mmu.py  ppu.py  timer.py  core.py     compiled emulation core
-  _views.py  _jit.py  state.py                  array views, jit flags, state layout
-  emulator.py  cartridge.py  romtools.py        Python-facing API, header parsing, test-ROM builders
-  headless.py  bench.py  png.py                 test runner, benchmark, PNG encoder
-  cli.py  display.py                            command line and pygame front-end
-  service/  app.py  storage.py  sessions.py     HTTP service
-tests/  benchmarks/  scripts/  docs/
+  cpu.py  mmu.py  ppu.py  timer.py  apu.py  rtc.py  timing.py  core.py   compiled emulation core
+  _views.py  _jit.py  _cache.py  state.py                                array views, jit flags, cache key, state layout
+  emulator.py  cartridge.py  romtools.py  audio.py                       Python-facing API, header parsing, test-ROM builders, WAV recording
+  headless.py  mooneye.py  bench.py  png.py  precompile.py               test runners, benchmark, PNG encoder, first-run compiler
+  cli.py  display.py                                                     command line and pygame front-end
+  service/  app.py  storage.py  sessions.py                              HTTP service
+tests/  benchmarks/  scripts/build_wasm.py  docs/index.html  docs/benchmarks.md
 Dockerfile  docker-compose.yml  Makefile  pyproject.toml  uv.lock
 ```
 

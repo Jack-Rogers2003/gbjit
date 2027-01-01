@@ -165,6 +165,8 @@
       <button class="primary" id="btn-demo">Built-in Demo</button>
       <label class="file-btn">Load .gb / .gbc<input type="file" id="rom-file" accept=".gb,.gbc" /></label>
       <button id="btn-audio">Audio: On</button>
+      <button id="btn-save">Save</button>
+      <button id="btn-load" disabled>Load</button>
       <button id="btn-reset">Reset</button>
       <button id="btn-settings" aria-haspopup="dialog">Settings</button>
     </div>
@@ -341,10 +343,81 @@
     let memPtr = 0, statePtr = 0, romPtr = 0, ramPtr = 0;
     let romLen = 0, ramLen = 0;
     let activeRom = null;
+    let activeRomHash = null;
+    let activeHasBattery = false;
+    let activeLabel = "Built-in Demo";
     let demoRom = null;
-    let audioCtx = null, audioNode = null, audioReadPos = 0;
+    let audioCtx = null, audioNode = null, audioInitPromise = null, audioReadPos = 0;
     let audioEnabled = true;
-    const audioQueue = [];
+    let sramSaveCounter = 0;
+    let lastSavedRam = null;
+
+    const DB_NAME = "gbjit-storage";
+    const DB_VERSION = 1;
+    let dbPromise = null;
+
+    function openStorageDb() {
+      if (dbPromise) return dbPromise;
+      if (typeof indexedDB === "undefined") return Promise.resolve(null);
+      dbPromise = new Promise((resolve) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("sram")) db.createObjectStore("sram", { keyPath: "id" });
+          if (!db.objectStoreNames.contains("savestates")) db.createObjectStore("savestates", { keyPath: "id" });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      });
+      return dbPromise;
+    }
+
+    async function idbGet(storeName, key) {
+      const db = await openStorageDb();
+      if (!db || !key) return null;
+      return new Promise((resolve) => {
+        const tx = db.transaction(storeName, "readonly");
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    }
+
+    async function idbPut(storeName, value) {
+      const db = await openStorageDb();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        const tx = db.transaction(storeName, "readwrite");
+        tx.objectStore(storeName).put(value);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      });
+    }
+
+    async function sha256Hex(bytes) {
+      if (!crypto?.subtle) return null;
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    function arraysEqual(a, b) {
+      if (!a || !b || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+
+    async function persistSram(force = false) {
+      if (!wasm || !activeHasBattery || !activeRomHash || ramLen <= 1) return;
+      const ram = new Uint8Array(wasm.exports.memory.buffer, ramPtr, ramLen);
+      if (!force && arraysEqual(ram, lastSavedRam)) return;
+      const copy = new Uint8Array(ram);
+      lastSavedRam = copy;
+      await idbPut("sram", { id: activeRomHash, data: copy, updatedAt: Date.now() });
+    }
+
+    const BATTERY_TYPES = new Set([0x03, 0x09, 0x0f, 0x10, 0x13, 0x1b, 0x1e]);
 
     function parseCartridge(bytes) {
       const cgbFlag = bytes[0x143] || 0;
@@ -356,8 +429,10 @@
       else if (type >= 0x19 && type <= 0x1e) mbc = 5;
       const romBanks = Math.max(2, 2 << (bytes[0x148] || 0));
       const ramSizes = [0, 0x800, 0x2000, 0x8000, 0x20000, 0x10000];
-      const ramSize = Math.max(1, ramSizes[bytes[0x149] || 0] || 0);
-      return { cgb, mbc, romBanks, ramSize };
+      const actualRamSize = ramSizes[bytes[0x149] || 0] || 0;
+      const ramSize = Math.max(1, actualRamSize);
+      const hasBattery = BATTERY_TYPES.has(type) && actualRamSize > 0;
+      return { cgb, mbc, romBanks, ramSize, hasBattery };
     }
 
     function loadRom(bytes, label) {
@@ -428,8 +503,32 @@
       s[L.PPU_PHASE] = 5n; // P_VBLANK_B
       s[L.PPU_NEXT] = 4n;
       audioReadPos = 0;
-      audioQueue.length = 0;
+      sramSaveCounter = 0;
+      lastSavedRam = null;
+      activeLabel = label;
+      activeHasBattery = cart.hasBattery;
+      activeRomHash = null;
+      loadStateButton.disabled = true;
+      if (audioNode) audioNode.port.postMessage({ type: "clear" });
       romNameEl.textContent = `${label} (${cart.cgb ? "CGB" : "DMG"})`;
+
+      void (async () => {
+        const hash = await sha256Hex(bytes);
+        if (!hash || activeRom !== bytes) return;
+        activeRomHash = hash;
+        if (cart.hasBattery) {
+          const savedSram = await idbGet("sram", hash);
+          if (activeRom !== bytes) return;
+          if (savedSram?.data && savedSram.data.length === ramLen) {
+            new Uint8Array(wasm.exports.memory.buffer, ramPtr, ramLen).set(savedSram.data);
+            lastSavedRam = new Uint8Array(savedSram.data);
+          }
+        }
+        const savedState = await idbGet("savestates", hash);
+        if (activeRom === bytes) {
+          loadStateButton.disabled = !savedState;
+        }
+      })();
     }
 
     function renderFrame() {
@@ -460,16 +559,20 @@
       }
       ctx.putImageData(imgData, 0, 0);
 
-      if (audioCtx && audioCtx.state === "running") {
+      if (audioCtx && audioCtx.state === "running" && audioNode) {
         const writePos = Number(s[L.APU_WRITE]);
         const avail = Math.min(writePos - audioReadPos, L.AUDIO_CAP);
-        const raw = new Int16Array(buf, memPtr + L.AUDIO_BASE, L.AUDIO_CAP * 2);
-        for (let i = 0; i < avail; i++) {
-          const idx = ((audioReadPos + i) % L.AUDIO_CAP) * 2;
-          audioQueue.push(raw[idx] / 32768, raw[idx + 1] / 32768);
+        if (avail > 0) {
+          const raw = new Int16Array(buf, memPtr + L.AUDIO_BASE, L.AUDIO_CAP * 2);
+          const chunk = new Float32Array(avail * 2);
+          for (let i = 0; i < avail; i++) {
+            const idx = ((audioReadPos + i) % L.AUDIO_CAP) * 2;
+            chunk[i * 2] = raw[idx] / 32768;
+            chunk[i * 2 + 1] = raw[idx + 1] / 32768;
+          }
+          audioNode.port.postMessage(chunk, [chunk.buffer]);
+          audioReadPos = writePos;
         }
-        audioReadPos = writePos;
-        if (audioQueue.length > 16384) audioQueue.splice(0, audioQueue.length - 8192);
       }
     }
 
@@ -546,25 +649,106 @@
     renderKeyBindings();
 
     const audioButton = document.getElementById("btn-audio");
+    const saveStateButton = document.getElementById("btn-save");
+    const loadStateButton = document.getElementById("btn-load");
 
-    function initializeAudio() {
-      if (audioCtx) return;
-      audioCtx = new AudioContext({ sampleRate: 44100 });
-      audioNode = audioCtx.createScriptProcessor(1024, 0, 2);
-      audioNode.onaudioprocess = (ev) => {
-        const left = ev.outputBuffer.getChannelData(0);
-        const right = ev.outputBuffer.getChannelData(1);
-        for (let i = 0; i < left.length; i++) {
-          left[i] = audioQueue.length >= 2 ? audioQueue.shift() : 0;
-          right[i] = audioQueue.length >= 1 ? audioQueue.shift() : 0;
+    const AUDIO_WORKLET_CODE = `
+      class GbjitAudioProcessor extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.cap = 16384;
+          this.ring = new Float32Array(this.cap * 2);
+          this.readIdx = 0;
+          this.writeIdx = 0;
+          this.count = 0;
+          this.port.onmessage = (ev) => {
+            const msg = ev.data;
+            if (msg && msg.type === "clear") {
+              this.readIdx = 0;
+              this.writeIdx = 0;
+              this.count = 0;
+              return;
+            }
+            if (!(msg instanceof Float32Array)) return;
+            const frames = msg.length >> 1;
+            if (frames >= this.cap) {
+              const start = (frames - this.cap) * 2;
+              this.ring.set(msg.subarray(start));
+              this.readIdx = 0;
+              this.writeIdx = 0;
+              this.count = this.cap;
+              return;
+            }
+            const overflow = this.count + frames - this.cap;
+            if (overflow > 0) {
+              this.readIdx = (this.readIdx + overflow) % this.cap;
+              this.count -= overflow;
+            }
+            for (let i = 0; i < frames; i++) {
+              const dst = this.writeIdx * 2;
+              this.ring[dst] = msg[i * 2];
+              this.ring[dst + 1] = msg[i * 2 + 1];
+              this.writeIdx = (this.writeIdx + 1) % this.cap;
+            }
+            this.count += frames;
+          };
         }
-      };
-      audioNode.connect(audioCtx.destination);
+        process(_inputs, outputs) {
+          const out = outputs[0];
+          const left = out[0];
+          const right = out[1];
+          const n = left.length;
+          const take = Math.min(n, this.count);
+          for (let i = 0; i < take; i++) {
+            const src = this.readIdx * 2;
+            left[i] = this.ring[src];
+            right[i] = this.ring[src + 1];
+            this.readIdx = (this.readIdx + 1) % this.cap;
+          }
+          for (let i = take; i < n; i++) {
+            left[i] = 0;
+            right[i] = 0;
+          }
+          this.count -= take;
+          return true;
+        }
+      }
+      registerProcessor("gbjit-audio-processor", GbjitAudioProcessor);
+    `;
+
+    async function initializeAudio() {
+      if (audioNode) return;
+      if (audioInitPromise) return audioInitPromise;
+      audioInitPromise = (async () => {
+        const ctx = new AudioContext({ sampleRate: 44100 });
+        audioCtx = ctx;
+        if (!ctx.audioWorklet) return;
+        const blobUrl = URL.createObjectURL(
+          new Blob([AUDIO_WORKLET_CODE], { type: "application/javascript" })
+        );
+        try {
+          await ctx.audioWorklet.addModule(blobUrl);
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+        const node = new AudioWorkletNode(ctx, "gbjit-audio-processor", {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        node.connect(ctx.destination);
+        audioNode = node;
+      })();
+      try {
+        await audioInitPromise;
+      } finally {
+        audioInitPromise = null;
+      }
     }
 
     async function enableAudio() {
-      initializeAudio();
-      if (audioCtx.state === "suspended") await audioCtx.resume();
+      await initializeAudio();
+      if (audioCtx && audioCtx.state === "suspended") await audioCtx.resume();
       audioEnabled = true;
       audioButton.textContent = "Audio: On";
     }
@@ -585,16 +769,72 @@
       }
     });
 
-    document.getElementById("btn-demo").addEventListener("click", () => {
+    saveStateButton.addEventListener("click", async () => {
+      if (!wasm || !activeRomHash) return;
+      const buf = wasm.exports.memory.buffer;
+      const mem = new Uint8Array(new Uint8Array(buf, memPtr, L.MEM_SIZE));
+      const stateBytes = new Uint8Array(new Uint8Array(buf, statePtr, L.STATE_SIZE * 8));
+      const ram = new Uint8Array(new Uint8Array(buf, ramPtr, ramLen));
+      const ok = await idbPut("savestates", {
+        id: activeRomHash,
+        mem,
+        state: stateBytes,
+        ram,
+        romLen,
+        ramLen,
+        updatedAt: Date.now(),
+      });
+      if (ok) {
+        loadStateButton.disabled = false;
+        romNameEl.textContent = `${activeLabel} (saved)`;
+        setTimeout(() => {
+          if (activeRom) {
+            const s = new BigInt64Array(wasm.exports.memory.buffer, statePtr, L.STATE_SIZE);
+            romNameEl.textContent = `${activeLabel} (${s[L.CGB] ? "CGB" : "DMG"})`;
+          }
+        }, 1200);
+      }
+    });
+
+    loadStateButton.addEventListener("click", async () => {
+      if (!wasm || !activeRomHash) return;
+      const saved = await idbGet("savestates", activeRomHash);
+      if (!saved || saved.romLen !== romLen || saved.ramLen !== ramLen) return;
+      const buf = wasm.exports.memory.buffer;
+      new Uint8Array(buf, memPtr, L.MEM_SIZE).set(saved.mem);
+      new Uint8Array(buf, statePtr, L.STATE_SIZE * 8).set(saved.state);
+      new Uint8Array(buf, ramPtr, ramLen).set(saved.ram);
+      const s = new BigInt64Array(buf, statePtr, L.STATE_SIZE);
+      audioReadPos = Number(s[L.APU_WRITE]);
+      if (audioNode) audioNode.port.postMessage({ type: "clear" });
+      refreshButtons();
+      renderFrame();
+      romNameEl.textContent = `${activeLabel} (loaded)`;
+      setTimeout(() => {
+        if (activeRom) {
+          const cur = new BigInt64Array(wasm.exports.memory.buffer, statePtr, L.STATE_SIZE);
+          romNameEl.textContent = `${activeLabel} (${cur[L.CGB] ? "CGB" : "DMG"})`;
+        }
+      }, 1200);
+    });
+
+    document.getElementById("btn-demo").addEventListener("click", async () => {
+      await persistSram();
       if (demoRom) loadRom(demoRom, "Built-in Demo");
     });
-    document.getElementById("btn-reset").addEventListener("click", () => {
-      if (activeRom) loadRom(activeRom, romNameEl.textContent.replace(/ \((DMG|CGB)\)$/, ""));
+    document.getElementById("btn-reset").addEventListener("click", async () => {
+      await persistSram();
+      if (activeRom) loadRom(activeRom, activeLabel);
     });
     document.getElementById("rom-file").addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
+      await persistSram();
       loadRom(new Uint8Array(await file.arrayBuffer()), file.name);
+    });
+    window.addEventListener("pagehide", () => { void persistSram(); });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") void persistSram();
     });
 
     let lastT = performance.now(), frames = 0, fpsAcc = 0;
@@ -610,6 +850,10 @@
         wasm.exports.wasm_run_frame(memPtr, romPtr, ramPtr, statePtr, romLen, ramLen);
         acc -= FRAME_MS;
         frames++;
+        if (++sramSaveCounter >= 120) {
+          sramSaveCounter = 0;
+          void persistSram();
+        }
       }
       renderFrame();
       fpsAcc += dt;
