@@ -22,13 +22,13 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 - **Full 4-channel audio.** All four channels (two pulse with sweep, wave, noise), envelopes, length counters, panning and mixing, rendered in the compiled core. It passes all 12 Blargg `dmg_sound` and all 12 `cgb_sound` accuracy ROMs, plays live through pygame, and can be recorded headlessly to a WAV file (`gbjit record`).
 - **HTTP emulation service.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
-- **Automated verification.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.10-3.13 test matrix, hardware test ROMs, WASM compilation, and a container build with a live smoke test.
+- **Automated verification.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.11-3.13 test matrix, hardware test ROMs, WASM compilation, and a container build with a live smoke test.
 - **Live browser demo (GitHub Pages).** At deploy time, [`scripts/build_wasm.py`](scripts/build_wasm.py) lowers the exact Numba `@njit` LLVM IR of `core.run_frame` to `wasm32` (`core.wasm`, never checked into git) and serves it with [`docs/index.html`](docs/index.html) for 60 fps in-browser play of `.gb`/`.gbc` ROMs with `AudioWorklet` WebAudio, a built-in demo ROM, IndexedDB `.sav` SRAM and save-state persistence, touch controls, remappable keyboard bindings, and gamepad support.
 - **Comprehensive test suite.** 320+ tests, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
 
-Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
 git clone <this repo> && cd gbjit
@@ -316,7 +316,7 @@ Test ROMs are downloaded by a script and never committed.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four parallel stages gated on lint:
 
 1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`, all via `uv run` against the committed `uv.lock`.
-2. **Test suite** on Python 3.10, 3.11, 3.12 and 3.13: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite plus `gbjit test` on Python 3.12.
+2. **Test suite** on Python 3.11, 3.12 and 3.13: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite plus `gbjit test` on Python 3.12.
 3. **Benchmark report**: runs `benchmarks/bench.py --all --frames 200 --baseline-frames 2 --threads 2 --llvm-summary` across DMG and CGB workloads and publishes the Markdown table and LLVM IR summary to the job summary.
 4. **WASM build**: verifies `scripts/build_wasm.py` compiles and links `core.wasm` from Numba's LLVM IR via `llc` + `wasm-ld`.
 5. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.

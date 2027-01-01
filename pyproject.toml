@@ -7,7 +7,7 @@ name = "gbjit"
 version = "0.1.0"
 description = "A Game Boy emulator with a numba-compiled core, a headless test runner and an HTTP service."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = ["numpy>=1.26", "numba>=0.59"]
 
@@ -16,7 +16,12 @@ play = ["pygame-ce>=2.5"]
 service = ["fastapi>=0.110", "uvicorn>=0.29"]
 
 [dependency-groups]
-dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.6", "ty>=0.0.1a1"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "ty>=0.0.1a1",
+    "httpx2>=2.18.4",
+]
 
 [project.scripts]
 gbjit = "gbjit.cli:main"
@@ -27,7 +32,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
-filterwarnings = ["ignore:Using `httpx` with"]
 markers = [
     "blargg: runs real test ROMs from tests/roms (see scripts/fetch_test_roms.sh)",
     "slow: compiles the emulator core from scratch (30-120 s)",
@@ -35,7 +39,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 src = ["src", "tests", "benchmarks"]
 
 [tool.ruff.lint]
