@@ -56,6 +56,7 @@ from .state import (
     SERIAL_BITS,
     SERIAL_CAP,
     SERIAL_LEN,
+    SERIAL_OUT_BYTE,
     SPEED,
     SPEED_ARMED,
     SVBK,
@@ -507,6 +508,7 @@ def io_write(
             if n < SERIAL_CAP:
                 m[SERIAL_BASE + n] = m[0xFF01]
                 s[SERIAL_LEN] = n + 1
+            s[SERIAL_OUT_BYTE] = i64(m[0xFF01])
             m[a] = v | 0x7E
             s[SERIAL_BITS] = 8
         else:

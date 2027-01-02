@@ -154,8 +154,11 @@ MBC7_EE_BITS = 132
 MBC7_EE_DATA = 133
 MBC7_EE_WE = 134
 MBC7_EE_PINS = 135
+SERIAL_IN = 136  # incoming byte shifted into SB on the next internal-clock transfer
+SERIAL_OUT_READY = 137  # 1 when an internal-clock transfer completed
+SERIAL_OUT_BYTE = 138  # outgoing SB byte captured at transfer start
 
-STATE_SIZE = 136
+STATE_SIZE = 139
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
 AUDIO_RATE = 44100
