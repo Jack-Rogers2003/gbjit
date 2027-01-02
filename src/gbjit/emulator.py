@@ -159,7 +159,7 @@ class GameBoy:
         s[MBC_B1] = 1
         s[RTC_PRESENT] = 1 if cart.has_rtc else 0
         s[RTC_LATCH_PREV] = 0xFF  # a lone 0x01 write must not latch
-        s[RAM_ENABLE] = 1 if cart.mbc == 0 else 0
+        s[RAM_ENABLE] = 1 if cart.mbc in (0, 8) else 0
         if cart.cgb_supported:
             # CGB-only and CGB-enhanced cartridges boot in CGB mode.
             s[CGB] = 1

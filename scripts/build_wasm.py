@@ -123,6 +123,13 @@ define i32 @wasm_run_frame(
         r"@llvm.memset.p0.i32(\1, \2, i32 \3, \4)",
         patched,
     )
+    # LLVM 20+ emits 1-arg lifetime intrinsics, while LLVM 18 llc expects 2-arg;
+    # they are pure optimization hints (and llc runs at -O0), so drop them.
+    patched = re.sub(
+        r"(?m)^\s*(?:call|declare)\s+void\s+@llvm\.lifetime\.(?:start|end)\.p0\([^\n]*\n",
+        "",
+        patched,
+    )
 
     return patched
 

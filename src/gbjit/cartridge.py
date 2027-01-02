@@ -29,6 +29,10 @@ _CART_TYPES: dict[int, tuple[int, bool]] = {
     0x1C: (5, False),
     0x1D: (5, False),
     0x1E: (5, True),
+    0x20: (6, True),
+    0x22: (7, True),
+    0xFE: (9, True),
+    0xFF: (8, True),
 }
 
 _RTC_TYPES = {0x0F, 0x10}  # MBC3 variants that include the real-time clock
@@ -71,6 +75,12 @@ class Cartridge:
         for byte in data[0x134:0x14D]:
             checksum = (checksum - byte - 1) & 0xFF
         banks = max(2, 1 << (max(len(data) - 1, 1).bit_length() - 14))
+        if mbc == 2:
+            ram_size = 512
+        elif mbc == 7:
+            ram_size = 256  # 93LC56 EEPROM (128 x 16-bit words)
+        else:
+            ram_size = _RAM_SIZES.get(data[0x149], 0)
         return cls(
             title=title,
             cart_type=cart_type,
@@ -79,7 +89,7 @@ class Cartridge:
             has_rtc=cart_type in _RTC_TYPES,
             rom_size=len(data),
             rom_banks=banks,
-            ram_size=512 if mbc == 2 else _RAM_SIZES.get(data[0x149], 0),
+            ram_size=ram_size,
             cgb_only=data[0x143] == 0xC0,
             cgb_supported=data[0x143] in (0x80, 0xC0),
             header_checksum_ok=checksum == data[0x14D],

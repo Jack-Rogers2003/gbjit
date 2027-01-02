@@ -19,6 +19,15 @@ def test_parse_mbc2_has_512_byte_ram_regardless_of_header_code() -> None:
     assert cart.mbc == 2 and cart.has_battery and cart.ram_size == 512
 
 
+@pytest.mark.parametrize(
+    ("cart_type", "expected_mbc", "expected_ram"),
+    [(0x20, 6, 0x8000), (0x22, 7, 256), (0xFF, 8, 0x8000), (0xFE, 9, 0x8000)],
+)
+def test_parse_extended_mappers(cart_type: int, expected_mbc: int, expected_ram: int) -> None:
+    cart = Cartridge.parse(build_rom(b"", cart_type=cart_type, rom_banks=8, ram_code=3))
+    assert cart.mbc == expected_mbc and cart.has_battery and cart.ram_size == expected_ram
+
+
 def test_bad_header_checksum_is_reported_not_fatal() -> None:
     rom = bytearray(build_rom(b""))
     rom[0x14D] ^= 0xFF

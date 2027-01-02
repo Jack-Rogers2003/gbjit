@@ -38,7 +38,7 @@ FRAMES = 21
 PPU_NEXT = 34  # clock value at which the PPU next needs attention
 
 # --- cartridge / MBC --------------------------------------------------------
-MBC_KIND = 22  # 0 none, 1 MBC1, 2 MBC2, 3 MBC3, 5 MBC5
+MBC_KIND = 22  # 0 none, 1 MBC1, 2 MBC2, 3 MBC3, 5 MBC5, 6 MBC6, 7 MBC7, 8 HuC1, 9 HuC3
 ROM_BANKS = 23
 RAM_SIZE = 24
 RAM_ENABLE = 25
@@ -145,8 +145,17 @@ DMA_PENDING_SRC = 123  # source base address for the pending transfer
 TIMA_RELOADED = 124  # 1 during the M-cycle immediately following a TIMA reload
 SERIAL_BITS = 125  # remaining bits in an active internal-clock serial transfer
 PPU_WIN_PEN_REM = 126  # remaining pre-budgeted window 6-dot penalty on this line
+ROM2_OFF = 127  # MBC6 second ROM window ($6000-$7FFF)
+RAM2_OFF = 128  # MBC6 second RAM window ($B000-$BFFF)
+MBC6_ROMB = 129  # MBC6 second 8 KiB ROM bank index
+MBC7_EE_STATE = 130  # MBC7 93LC56 EEPROM state
+MBC7_EE_CMD = 131
+MBC7_EE_BITS = 132
+MBC7_EE_DATA = 133
+MBC7_EE_WE = 134
+MBC7_EE_PINS = 135
 
-STATE_SIZE = 127
+STATE_SIZE = 136
 CYCLES_PER_SECOND = 4194304
 CPU_HZ = CYCLES_PER_SECOND
 AUDIO_RATE = 44100

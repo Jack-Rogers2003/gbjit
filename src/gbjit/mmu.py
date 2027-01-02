@@ -29,17 +29,26 @@ from .state import (
     HDMA_REM,
     HDMA_SRC,
     JOY,
+    MBC6_ROMB,
+    MBC7_EE_BITS,
+    MBC7_EE_CMD,
+    MBC7_EE_DATA,
+    MBC7_EE_PINS,
+    MBC7_EE_STATE,
+    MBC7_EE_WE,
     MBC_B1,
     MBC_B2,
     MBC_KIND,
     MBC_MODE,
     OBP_PAL_BASE,
     OCPS,
+    RAM2_OFF,
     RAM_ENABLE,
     RAM_OFF,
     RAM_SIZE,
     ROM0_OFF,
     ROM1_OFF,
+    ROM2_OFF,
     ROM_BANKS,
     RTC_PRESENT,
     RTC_SEL,
@@ -86,16 +95,156 @@ def mbc_update(s: NDArray[np.int64]) -> None:
     elif kind == 5:
         rom1 = (b1 % banks) * 0x4000
         ram_bank = b2
+    elif kind == 6:
+        banks8 = banks * 2
+        rom1 = (b1 % banks8) * 0x2000
+        s[ROM2_OFF] = (int(s[MBC6_ROMB]) % banks8) * 0x2000
+    elif kind in (7, 8, 9):
+        rom1 = (b1 % banks) * 0x4000
+        ram_bank = b2
     s[ROM0_OFF] = rom0
     s[ROM1_OFF] = rom1
     s[RTC_SEL] = rtc_sel
     size = int(s[RAM_SIZE])
-    if rtc_sel >= 0 and s[RAM_ENABLE] and s[RTC_PRESENT]:
+    if kind == 6:
+        if s[RAM_ENABLE] and size > 0:
+            s[RAM_OFF] = (b2 * 0x1000) % size
+            s[RAM2_OFF] = (int(s[MBC_MODE]) * 0x1000) % size
+        else:
+            s[RAM_OFF] = -1
+            s[RAM2_OFF] = -1
+    elif kind == 7:
+        s[RAM_OFF] = 0 if s[RAM_ENABLE] == 3 else -1
+    elif kind == 8 and s[MBC_MODE]:
+        s[RAM_OFF] = -3  # HuC1 IR register mode
+    elif kind == 9 and s[MBC_MODE] >= 0x0B:
+        s[RAM_OFF] = -4  # HuC3 command/status mode
+    elif rtc_sel >= 0 and s[RAM_ENABLE] and s[RTC_PRESENT]:
         s[RAM_OFF] = -2  # sentinel: $A000-$BFFF currently maps an RTC register
     elif (not s[RAM_ENABLE]) or size == 0 or ram_bank < 0:
         s[RAM_OFF] = -1
     else:
         s[RAM_OFF] = (ram_bank * 0x2000) % size
+
+
+@jit
+def _mbc7_eeprom_write(ram: NDArray[np.uint8], s: NDArray[np.int64], v: int) -> None:
+    cs = (v >> 7) & 1
+    clk = (v >> 6) & 1
+    di = (v >> 1) & 1
+    old = int(s[MBC7_EE_PINS])
+    old_clk = (old >> 6) & 1
+    s[MBC7_EE_PINS] = v & 0xC2  # preserve DO bit in bit 0 via state
+    if cs == 0:
+        s[MBC7_EE_STATE] = 0
+        s[MBC7_EE_BITS] = 0
+        s[MBC7_EE_CMD] = 0
+        s[MBC7_EE_DATA] = 1  # DO idles high
+        return
+    if not (old_clk == 0 and clk == 1):
+        return  # only shift on rising CLK edge
+
+    st = int(s[MBC7_EE_STATE])
+    if st == 0:
+        if di == 1:  # start bit
+            s[MBC7_EE_STATE] = 1
+            s[MBC7_EE_BITS] = 0
+            s[MBC7_EE_CMD] = 0
+    elif st == 1:  # shifting 10-bit opcode+addr (93LC56: 2-bit op + 8-bit addr)
+        cmd = ((int(s[MBC7_EE_CMD]) << 1) | di) & 0x3FF
+        bits = int(s[MBC7_EE_BITS]) + 1
+        s[MBC7_EE_CMD] = cmd
+        s[MBC7_EE_BITS] = bits
+        if bits == 10:
+            op = (cmd >> 8) & 3
+            addr = cmd & 0x7F
+            if op == 2:  # READ
+                byte_off = addr * 2
+                word = (int(ram[byte_off]) << 8) | int(ram[byte_off + 1])
+                s[MBC7_EE_DATA] = word
+                s[MBC7_EE_BITS] = 16
+                s[MBC7_EE_STATE] = 2
+            elif op == 1:  # WRITE
+                s[MBC7_EE_DATA] = 0
+                s[MBC7_EE_BITS] = 16
+                s[MBC7_EE_STATE] = 3
+            elif op == 3:  # ERASE
+                if s[MBC7_EE_WE]:
+                    ram[addr * 2] = 0xFF
+                    ram[addr * 2 + 1] = 0xFF
+                s[MBC7_EE_STATE] = 0
+                s[MBC7_EE_DATA] = 1
+            else:  # op == 0: EWDS / WRAL / ERAL / EWEN
+                sub = (cmd >> 6) & 3
+                if sub == 3:
+                    s[MBC7_EE_WE] = 1
+                    s[MBC7_EE_STATE] = 0
+                elif sub == 0:
+                    s[MBC7_EE_WE] = 0
+                    s[MBC7_EE_STATE] = 0
+                elif sub == 2:
+                    if s[MBC7_EE_WE]:
+                        for i in range(256):
+                            ram[i] = 0xFF
+                    s[MBC7_EE_STATE] = 0
+                else:  # WRAL
+                    s[MBC7_EE_DATA] = 0
+                    s[MBC7_EE_BITS] = 16
+                    s[MBC7_EE_STATE] = 4
+                s[MBC7_EE_DATA] = 1
+    elif st == 2:  # READ: shift out 16 bits MSB first
+        rem = int(s[MBC7_EE_BITS]) - 1
+        s[MBC7_EE_BITS] = rem
+        if rem <= 0:
+            s[MBC7_EE_STATE] = 0
+    elif st in (3, 4):  # WRITE / WRAL: shift in 16 bits MSB first
+        data = ((int(s[MBC7_EE_DATA]) << 1) | di) & 0xFFFF
+        rem = int(s[MBC7_EE_BITS]) - 1
+        s[MBC7_EE_DATA] = data
+        s[MBC7_EE_BITS] = rem
+        if rem == 0:
+            if s[MBC7_EE_WE]:
+                hi = (data >> 8) & 0xFF
+                lo = data & 0xFF
+                if st == 3:
+                    addr = int(s[MBC7_EE_CMD]) & 0x7F
+                    ram[addr * 2] = hi
+                    ram[addr * 2 + 1] = lo
+                else:
+                    for i in range(128):
+                        ram[i * 2] = hi
+                        ram[i * 2 + 1] = lo
+            s[MBC7_EE_STATE] = 0
+            s[MBC7_EE_DATA] = 1
+
+
+@jit
+def _mbc7_read(ram: NDArray[np.uint8], s: NDArray[np.int64], a: int) -> int:
+    if a >= 0xB000:
+        return 0xFF
+    reg = (a >> 4) & 0x0F
+    if reg == 2 or reg == 4:
+        return 0xD0  # centered accelerometer X/Y low (0x81D0)
+    if reg == 3 or reg == 5:
+        return 0x81  # centered accelerometer X/Y high (0x81D0)
+    if reg == 6:
+        return 0x00
+    if reg == 8:
+        pins = int(s[MBC7_EE_PINS]) & 0xC2
+        if int(s[MBC7_EE_STATE]) == 2:
+            bit = (int(s[MBC7_EE_DATA]) >> int(s[MBC7_EE_BITS])) & 1
+        else:
+            bit = int(s[MBC7_EE_DATA]) & 1
+        return pins | bit
+    return 0xFF
+
+
+@jit
+def _mbc7_write(ram: NDArray[np.uint8], s: NDArray[np.int64], a: int, v: int) -> None:
+    if a >= 0xB000:
+        return
+    if ((a >> 4) & 0x0F) == 8:
+        _mbc7_eeprom_write(ram, s, v)
 
 
 @jit
@@ -110,6 +259,53 @@ def mbc_write(s: NDArray[np.int64], a: int, v: int) -> None:
                 s[MBC_B1] = b if b != 0 else 1
             else:
                 s[RAM_ENABLE] = 1 if (v & 0x0F) == 0x0A else 0
+    elif kind == 6:
+        if a < 0x0400:
+            s[RAM_ENABLE] = 1 if (v & 0x0F) == 0x0A else 0
+        elif a < 0x0800:
+            s[MBC_B2] = v & 0xFF
+        elif a < 0x0C00:
+            s[MBC_MODE] = v & 0xFF
+        elif 0x2000 <= a < 0x2800:
+            s[MBC_B1] = v & 0x7F
+        elif 0x3000 <= a < 0x3800:
+            s[MBC6_ROMB] = v & 0x7F
+    elif kind == 7:
+        if a < 0x2000:
+            if (v & 0x0F) == 0x0A:
+                s[RAM_ENABLE] = int(s[RAM_ENABLE]) | 1
+            else:
+                s[RAM_ENABLE] = int(s[RAM_ENABLE]) & ~1
+        elif a < 0x4000:
+            b = v & 0x7F
+            s[MBC_B1] = b if b != 0 else 1
+        elif a < 0x6000:
+            if v == 0x40:
+                s[RAM_ENABLE] = int(s[RAM_ENABLE]) | 2
+            else:
+                s[RAM_ENABLE] = int(s[RAM_ENABLE]) & ~2
+    elif kind == 8:
+        if a < 0x2000:
+            if (v & 0x0F) == 0x0E:
+                s[MBC_MODE] = 1
+                s[RAM_ENABLE] = 0
+            else:
+                s[MBC_MODE] = 0
+                s[RAM_ENABLE] = 1
+        elif a < 0x4000:
+            b = v & 0x3F
+            s[MBC_B1] = b if b != 0 else 1
+        elif a < 0x6000:
+            s[MBC_B2] = v & 0x03
+    elif kind == 9:
+        if a < 0x2000:
+            mode = v & 0x0F
+            s[MBC_MODE] = mode
+            s[RAM_ENABLE] = 1 if mode == 0x0A else 0
+        elif a < 0x4000:
+            s[MBC_B1] = v & 0x7F
+        elif a < 0x6000:
+            s[MBC_B2] = v & 0x0F
     elif a < 0x2000:
         s[RAM_ENABLE] = 1 if (v & 0x0F) == 0x0A else 0
     elif kind == 1:
@@ -218,15 +414,30 @@ def rb(
     if a < 0x4000:
         return i64(rom[int(s[ROM0_OFF]) + a])
     if a < 0x8000:
+        if s[MBC_KIND] == 6 and a >= 0x6000:
+            return i64(rom[int(s[ROM2_OFF]) + a - 0x6000])
         return i64(rom[int(s[ROM1_OFF]) + a - 0x4000])
     if a < 0xA000:
         if s[VBK]:
             return i64(m[VRAM1_BASE + (a - 0x8000)])
         return i64(m[a])
     if a < 0xC000:
+        if s[MBC_KIND] == 6:
+            off = int(s[RAM_OFF]) if a < 0xB000 else int(s[RAM2_OFF])
+            if off < 0:
+                return 0xFF
+            return i64(ram[(off + (a & 0x0FFF)) % int(s[RAM_SIZE])])
+        if s[MBC_KIND] == 7:
+            return _mbc7_read(ram, s, a) if s[RAM_OFF] >= 0 else 0xFF
         off = int(s[RAM_OFF])
         if off < 0:
-            return rtc_read(s) if off == -2 else 0xFF
+            if off == -2:
+                return rtc_read(s)
+            if off == -3:
+                return 0xC0
+            if off == -4:
+                return 0x01
+            return 0xFF
         val = i64(ram[(off + a - 0xA000) % int(s[RAM_SIZE])])
         return (val | 0xF0) if s[MBC_KIND] == 2 else val
     if a < 0xD000:
@@ -414,6 +625,15 @@ def wb(
         else:
             m[a] = v
     elif a < 0xC000:
+        if s[MBC_KIND] == 6:
+            off = int(s[RAM_OFF]) if a < 0xB000 else int(s[RAM2_OFF])
+            if off >= 0:
+                ram[(off + (a & 0x0FFF)) % int(s[RAM_SIZE])] = v
+            return
+        if s[MBC_KIND] == 7:
+            if s[RAM_OFF] >= 0:
+                _mbc7_write(ram, s, a, v)
+            return
         off = int(s[RAM_OFF])
         if off >= 0:
             if s[MBC_KIND] == 2:
