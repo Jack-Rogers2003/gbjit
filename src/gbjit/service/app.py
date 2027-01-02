@@ -146,6 +146,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="gbjit", version=__version__, summary="Game Boy emulator service")
     app.state.storage = storage
     app.state.sessions = sessions
+    link_rooms: dict[str, list[WebSocket]] = {}
+    app.state.link_rooms = link_rooms
 
     def rom_or_404(rom_id: str) -> RomRecord:
         try:
@@ -346,6 +348,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await websocket.send_bytes(frame)
         except WebSocketDisconnect:
             return
+
+    @app.websocket("/link/{room}")
+    async def link_relay(websocket: WebSocket, room: str) -> None:
+        """Relay serial link-cable bytes between up to two browser/remote peers."""
+        peers = link_rooms.setdefault(room, [])
+        if len(peers) >= 2:
+            await websocket.close(code=1008, reason="link room is full")
+            return
+        await websocket.accept()
+        peers.append(websocket)
+        connected = len(peers) == 2
+        for peer in list(peers):
+            await peer.send_json({"type": "peer", "connected": connected})
+        try:
+            while True:
+                msg = await websocket.receive_text()
+                for peer in list(peers):
+                    if peer is not websocket:
+                        await peer.send_text(msg)
+        except WebSocketDisconnect:
+            if websocket in peers:
+                peers.remove(websocket)
+            for peer in list(peers):
+                await peer.send_json({"type": "peer", "connected": False})
+            if not peers:
+                link_rooms.pop(room, None)
 
     @app.delete("/sessions/{sid}", status_code=204)
     def delete_session(sid: str) -> Response:

@@ -23,7 +23,7 @@ Written in Python. The CPU, timer, PPU and memory bus run as numba-compiled mach
 - **HTTP emulation service.** A FastAPI service with a persistent ROM library, in-memory emulation sessions, button input, PNG screenshots, save-state storage and headless test-ROM runs. State lives in SQLite plus atomically written blobs.
 - **Headless test runner.** `gbjit test rom.gb` runs a ROM with no window, reads the verdict from the serial port, and exits non-zero on failure. CI uses it against real hardware test ROMs.
 - **Automated verification.** ruff, [ty](https://github.com/astral-sh/ty), a Python 3.11-3.13 test matrix, hardware test ROMs, WASM compilation, and a container build with a live smoke test.
-- **Live browser demo (GitHub Pages).** At deploy time, [`scripts/build_wasm.py`](scripts/build_wasm.py) lowers the exact Numba `@njit` LLVM IR of `core.run_frame` to `wasm32` (`core.wasm`, never checked into git) and serves it with [`docs/index.html`](docs/index.html) for 60 fps in-browser play of `.gb`/`.gbc` ROMs with `AudioWorklet` WebAudio, a built-in demo ROM, IndexedDB `.sav` SRAM and save-state persistence, touch controls, remappable keyboard bindings, and gamepad support.
+- **Live browser demo (GitHub Pages).** At deploy time, [`scripts/build_wasm.py`](scripts/build_wasm.py) lowers the exact Numba `@njit` LLVM IR of `core.run_frame` to `wasm32` (`core.wasm`, never checked into git) and serves it with [`docs/index.html`](docs/index.html) for 60 fps in-browser play of `.gb`/`.gbc` ROMs with `AudioWorklet` WebAudio, a built-in demo ROM, IndexedDB `.sav` SRAM and save-state persistence, WebSocket link-cable multiplayer (`WS /link/{room}`), touch controls, remappable keyboard bindings, and gamepad support.
 - **Comprehensive test suite.** 320+ tests, including a check that the compiled core and the pure-Python interpretation of the same source agree bit for bit.
 
 ## Quick start
@@ -122,6 +122,7 @@ Everything is plain HTTP and JSON (screenshots are PNG). Interactive OpenAPI doc
 | `POST` | `/sessions/{sid}/step` | Press/release buttons and advance N frames |
 | `GET` | `/sessions/{sid}/screen.png` | Current screen |
 | `WS` | `/sessions/{sid}/stream` | Stream raw 160x144 RGB24 frames for JSON step/input messages |
+| `WS` | `/link/{room}` | Relay serial link-cable bytes between two browser/remote peers |
 | `POST` | `/sessions/{sid}/states` | **Save the session** to storage |
 | `POST` | `/sessions/{sid}/load` | Restore a stored state into the session |
 | `GET` / `DELETE` | `/states/{id}`, `/roms/{id}/states` | Download, list, delete saved states |
@@ -355,9 +356,6 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 > **Cache note.** Compiled code is cached under `~/.cache/gbjit/numba/<source hash>` (override with `GBJIT_CACHE_DIR`, or set `NUMBA_CACHE_DIR` to take full control). The directory name changes whenever any source file changes, so a stale kernel can never be reused after an edit.
 
-## Roadmap
-
-- Browser-side multiplayer link over WebSockets
 
 ## Legal
 

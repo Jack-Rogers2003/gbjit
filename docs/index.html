@@ -165,6 +165,7 @@
       <button class="primary" id="btn-demo">Built-in Demo</button>
       <label class="file-btn">Load .gb / .gbc<input type="file" id="rom-file" accept=".gb,.gbc" /></label>
       <button id="btn-audio">Audio: On</button>
+      <button id="btn-link">Link</button>
       <button id="btn-save">Save</button>
       <button id="btn-load" disabled>Load</button>
       <button id="btn-reset">Reset</button>
@@ -349,6 +350,7 @@
     let demoRom = null;
     let audioCtx = null, audioNode = null, audioInitPromise = null, audioReadPos = 0;
     let audioEnabled = true;
+    let linkWs = null;
     let sramSaveCounter = 0;
     let lastSavedRam = null;
 
@@ -504,6 +506,7 @@
 
       s[L.APU_POWER] = 1n;
       s[L.CH1 + L.SQ_ON] = 1n;
+      if (L.SERIAL_IN !== undefined) s[L.SERIAL_IN] = 0xffn;
       s[L.DIV_COUNTER] = 0xabccn;
       s[L.PPU_MODE] = 1n;
       mem[0xff44] = 0;
@@ -656,6 +659,7 @@
     renderKeyBindings();
 
     const audioButton = document.getElementById("btn-audio");
+    const linkButton = document.getElementById("btn-link");
     const saveStateButton = document.getElementById("btn-save");
     const loadStateButton = document.getElementById("btn-load");
 
@@ -776,6 +780,56 @@
       }
     });
 
+    function disconnectLink() {
+      if (linkWs) {
+        const ws = linkWs;
+        linkWs = null;
+        ws.close();
+      }
+      linkButton.textContent = "Link";
+    }
+
+    linkButton.addEventListener("click", () => {
+      if (linkWs) {
+        disconnectLink();
+        return;
+      }
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const defaultUrl = location.host.includes("github.io") || !location.host
+        ? "ws://127.0.0.1:8000/link/default"
+        : `${proto}//${location.host}/link/default`;
+      const url = prompt("WebSocket link-cable room URL:", defaultUrl);
+      if (!url) return;
+      const ws = new WebSocket(url);
+      linkWs = ws;
+      linkButton.textContent = "Link: …";
+      ws.onopen = () => { linkButton.textContent = "Link: Wait"; };
+      ws.onmessage = (ev) => {
+        if (!wasm || !memPtr) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "peer") {
+            linkButton.textContent = msg.connected ? "Link: On" : "Link: Wait";
+            return;
+          }
+          if (msg.type === "serial" && typeof msg.byte === "number") {
+            const byte = msg.byte & 0xff;
+            const buf = wasm.exports.memory.buffer;
+            const mem = new Uint8Array(buf, memPtr, L.MEM_SIZE);
+            const s = new BigInt64Array(buf, statePtr, L.STATE_SIZE);
+            if ((mem[0xff02] & 0x81) === 0x80) {
+              mem[0xff01] = byte;
+              mem[0xff02] &= 0x7f;
+              mem[0xff0f] |= 0x08;
+            } else if (L.SERIAL_IN !== undefined) {
+              s[L.SERIAL_IN] = BigInt(byte);
+            }
+          }
+        } catch {}
+      };
+      ws.onclose = () => { if (linkWs === ws) disconnectLink(); };
+    });
+
     saveStateButton.addEventListener("click", async () => {
       if (!wasm || !activeRomHash) return;
       const buf = wasm.exports.memory.buffer;
@@ -857,6 +911,16 @@
         wasm.exports.wasm_run_frame(memPtr, romPtr, ramPtr, statePtr, romLen, ramLen);
         acc -= FRAME_MS;
         frames++;
+        if (linkWs && linkWs.readyState === WebSocket.OPEN && L.SERIAL_OUT_READY !== undefined) {
+          const s = new BigInt64Array(wasm.exports.memory.buffer, statePtr, L.STATE_SIZE);
+          if (s[L.SERIAL_OUT_READY]) {
+            s[L.SERIAL_OUT_READY] = 0n;
+            linkWs.send(JSON.stringify({
+              type: "serial",
+              byte: Number(s[L.SERIAL_OUT_BYTE]) & 0xff,
+            }));
+          }
+        }
         if (++sramSaveCounter >= 120) {
           sramSaveCounter = 0;
           void persistSram();
