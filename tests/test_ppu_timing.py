@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from gbjit import GameBoy, build_rom
-from gbjit.ppu import P_DRAW, P_HBLANK, P_OAM, ppu_set_next
+from gbjit.ppu import P_DRAW, P_HBLANK, P_OAM, P_VBLANK, ppu_set_next
 from gbjit.state import PPU_CLOCK, PPU_M3LEN, PPU_PHASE, PPU_PIXEL
 
 NOPS = b"\x00" * 64 + b"\x18\xfe"
@@ -245,3 +245,16 @@ def test_stat_mode_2_source_also_fires_when_vblank_starts() -> None:
         if gb.read(0xFF44) == 146:
             break
     assert 144 in hits  # fired for the start of VBlank, not just for visible lines
+
+
+def test_ly_153_drops_to_zero_after_four_dots_while_staying_in_vblank() -> None:
+    gb = machine()
+    gb.write(0xFF45, 0)
+    forced(gb, P_VBLANK, clock=452 - 4, ly=152)
+    # 152@452 -> LY=153 (VBLANK_B), 153@0 -> LY=153 (153_A),
+    # 153@4 -> LY=0 (153_B), 153@8 -> LY=0 (VBLANK_0)
+    samples = sample(gb, 24)
+    assert [ly for _, ly in samples[:4]] == [153, 153, 0, 0]
+    assert [stat & 3 for stat, _ in samples[:4]] == [1, 1, 1, 1]
+    assert not samples[2][0] & 4  # LY=0 at dot 4, comparison not active yet
+    assert samples[3][0] & 4  # LY=0==LYC active at dot 8
