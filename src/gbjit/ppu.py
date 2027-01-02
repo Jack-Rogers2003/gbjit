@@ -64,6 +64,9 @@ P_HBLANK_B = 3  # mode 0, last four dots: LY already shows the next line
 P_VBLANK = 4  # mode 1
 P_VBLANK_B = 5
 P_PRELUDE = 6  # first line after LCD on: mode 0 where mode 2 would be
+P_VBLANK_153_A = 7  # line 153 dots 0..3: LY=153, LY=LYC active
+P_VBLANK_153_B = 8  # line 153 dots 4..7: LY=0, LY=LYC comparison gap
+P_VBLANK_0 = 9  # line 153 dots 8..455: LY=0, LY=LYC active
 
 
 @jit
@@ -77,7 +80,9 @@ def phase_length(s: NDArray[np.int64]) -> int:
         return LY_CHANGE_DOT - 80 - int(s[PPU_M3LEN])
     if phase == P_VBLANK:
         return LY_CHANGE_DOT
-    return 456 - LY_CHANGE_DOT  # HBLANK_B, VBLANK_B
+    if phase == P_VBLANK_0:
+        return 456 - (456 - LY_CHANGE_DOT) * 2
+    return 456 - LY_CHANGE_DOT  # HBLANK_B, VBLANK_B, VBLANK_153_A, VBLANK_153_B
 
 
 @jit
@@ -98,7 +103,7 @@ def update_stat(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
     mode = int(s[PPU_MODE])
     phase = int(s[PPU_PHASE])
     # The LY=LYC comparison restarts four dots after LY changes.
-    comparing = phase != P_HBLANK_B and phase != P_VBLANK_B
+    comparing = phase != P_HBLANK_B and phase != P_VBLANK_B and phase != P_VBLANK_153_B
     coincidence = comparing and ly == i64(m[0xFF45])
     if not comparing:
         coincidence = False
@@ -526,17 +531,25 @@ def ppu_advance(m: NDArray[np.uint8], s: NDArray[np.int64]) -> None:
                 s[PPU_MODE] = 2
         elif phase == P_VBLANK:
             ly = i64(m[0xFF44]) + 1
-            if ly > 153:
-                ly = 0
-                s[WIN_LINE] = 0
             m[0xFF44] = ly
             s[PPU_PHASE] = P_VBLANK_B
-        else:  # P_VBLANK_B
+        elif phase == P_VBLANK_B:
             if i64(m[0xFF44]) == 0:
                 s[PPU_PHASE] = P_OAM
                 s[PPU_MODE] = 2
+            elif i64(m[0xFF44]) == 153:
+                s[PPU_PHASE] = P_VBLANK_153_A
             else:
                 s[PPU_PHASE] = P_VBLANK
+        elif phase == P_VBLANK_153_A:
+            m[0xFF44] = 0
+            s[WIN_LINE] = 0
+            s[PPU_PHASE] = P_VBLANK_153_B
+        elif phase == P_VBLANK_153_B:
+            s[PPU_PHASE] = P_VBLANK_0
+        else:  # P_VBLANK_0
+            s[PPU_PHASE] = P_OAM
+            s[PPU_MODE] = 2
     ppu_set_next(s)
     if changed:
         update_stat(m, s)

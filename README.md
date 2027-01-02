@@ -283,7 +283,7 @@ Targets both the original DMG Game Boy and Game Boy Color (CGB). Honest scope:
 
 - **Timing is exact per memory access, not per clock tick.** Accesses happen at the start of their machine cycle, which is what the `mem_timing` ROMs measure. Sub-cycle effects (such as exactly when within a cycle the PPU latches a register) are not modelled.
 - **Audio is accurate for normal use, not to the cycle.** It passes all twelve `dmg_sound` ROMs, including wave-RAM access while the channel plays and the original hardware's wave-RAM corruption on retrigger. The wave-RAM access windows were calibrated against those test ROMs rather than derived from hardware documentation, so they are correct for what the ROMs measure and less certain beyond it. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
-- **The PPU is phase-accurate and renders Mode 3 pixel-by-pixel.** Mode timing, the LY and LY=LYC edges, VRAM/OAM locking (reads and writes lock at slightly different dots), the first line after LCD-on, the extra mode 2 STAT interrupt at VBlank, mode 3's growth with SCX, sprites, and the window's 6-dot penalty, and mid-line register writes (`LCDC`, `SCX`, `SCY`, `BGP`, `OBP0`, `OBP1`, `WX`, `WY`) are all modelled. Not modelled: LY=153 reading 0 early. The edge positions were calibrated against the Mooneye ROMs rather than derived from hardware documentation.
+- **The PPU is phase-accurate and renders Mode 3 pixel-by-pixel.** Mode timing, the LY and LY=LYC edges (including `LY=153` reading `0` after four dots), VRAM/OAM locking (reads and writes lock at slightly different dots), the first line after LCD-on, the extra mode 2 STAT interrupt at VBlank, mode 3's growth with SCX, sprites, and the window's 6-dot penalty, and mid-line register writes (`LCDC`, `SCX`, `SCY`, `BGP`, `OBP0`, `OBP1`, `WX`, `WY`) are all modelled. The edge positions were calibrated against the Mooneye ROMs rather than derived from hardware documentation.
 - **Mooneye acceptance suite.** All 66 DMG-ABC and generic Mooneye acceptance ROMs pass (PPU, timer, CPU/instruction timing, OAM DMA, interrupts, serial, bits, and DMG-ABC boot state). The 10 boot-state ROMs for other hardware revisions (`dmg0`, `mgb`, `sgb`, `sgb2`) are not targeted.
 - **MBC1, MBC2, MBC3 (including the real-time clock), MBC5, MBC6, MBC7 (93LC56 EEPROM + centered accelerometer), HuC1 and HuC3 are supported.** Unsupported cartridge types are rejected with a clear error.
 - **Game Boy Color is supported.** CGB-only (`0xC0`) and CGB-enhanced (`0x80`) cartridges boot in CGB mode with double-speed switching (`KEY1` + `STOP`), VRAM banking (`VBK`), WRAM banking (`SVBK` + echo RAM), 15-bit BG/OBJ colour palettes (`BCPS`/`BCPD`, `OCPS`/`OCPD`), CGB tile/window attributes, OAM-index vs `OPRI` sprite priority, and GDMA/HBlank DMA (`HDMA1`–`HDMA5`). DMG-only cartridges run in DMG mode so existing DMG hardware tests stay bit-identical.
@@ -356,7 +356,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-- Sub-cycle PPU/APU edge refinements for remaining hardware edge cases
+- Link-cable / multiplayer serial support
 
 ## Legal
 

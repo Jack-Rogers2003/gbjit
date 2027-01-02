@@ -32,9 +32,13 @@ def test_vblank_interrupt_and_frame_pacing(gb: GameBoy) -> None:
     assert gb.cycles - before == pytest.approx(70224, abs=24)
 
 
-def test_ly_counts_through_all_lines(gb: GameBoy) -> None:
+def test_ly_counts_through_all_lines() -> None:
+    from gbjit import build_rom
+
+    # LY=153 only lasts 8 dots on hardware, so sample with 4-cycle NOPs across a full frame.
+    gb = GameBoy(build_rom(b"\x00" * 0x7E00))
     seen = set()
-    for _ in range(7000):  # a bit more than one frame of 12-cycle instructions
+    for _ in range(18000):
         gb.step(1)
         seen.add(gb.read(0xFF44))
     assert seen == set(range(154))
