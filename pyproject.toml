@@ -21,6 +21,7 @@ dev = [
     "ruff>=0.6",
     "ty>=0.0.1a1",
     "httpx2>=2.18.4",
+    "pytest-xdist>=3.9.0",
 ]
 
 [project.scripts]
