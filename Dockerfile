@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim AS base
+FROM python:3.15-slim AS base
 
 # NUMBA_CPU_NAME=generic keeps the baked-in machine code valid on any x86-64 host
 # (about 4% slower than host-tuned code; the cache would otherwise be
