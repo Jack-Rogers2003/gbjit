@@ -186,7 +186,7 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `cpu.py` | LR35902 instruction decode and execute, interrupts, HALT (incl. the HALT bug), EI delay |
-| `mmu.py` | Address decoding, MBC1/MBC2/MBC3/MBC5 banking, CGB VRAM/WRAM banking, HDMA/GDMA, I/O registers, OAM DMA, serial capture |
+| `mmu.py` | Address decoding, MBC1/MBC2/MBC3/MBC5/MBC6/MBC7/HuC1/HuC3 banking, CGB VRAM/WRAM banking, HDMA/GDMA, I/O registers, OAM DMA, serial capture |
 | `rtc.py` | MBC3 real-time clock: latching, halt, day carry |
 | `apu.py` | Sound: pulse, wave and noise channels, frame sequencer, mixing, sample ring buffer |
 | `audio.py` | Recording audio from a running machine, WAV encoding |
@@ -285,7 +285,7 @@ Targets both the original DMG Game Boy and Game Boy Color (CGB). Honest scope:
 - **Audio is accurate for normal use, not to the cycle.** It passes all twelve `dmg_sound` ROMs, including wave-RAM access while the channel plays and the original hardware's wave-RAM corruption on retrigger. The wave-RAM access windows were calibrated against those test ROMs rather than derived from hardware documentation, so they are correct for what the ROMs measure and less certain beyond it. There is no analogue filtering beyond DC blocking, and audio playback itself has only been verified headlessly (recorded waveforms and spectra), not through a speaker.
 - **The PPU is phase-accurate and renders Mode 3 pixel-by-pixel.** Mode timing, the LY and LY=LYC edges, VRAM/OAM locking (reads and writes lock at slightly different dots), the first line after LCD-on, the extra mode 2 STAT interrupt at VBlank, mode 3's growth with SCX, sprites, and the window's 6-dot penalty, and mid-line register writes (`LCDC`, `SCX`, `SCY`, `BGP`, `OBP0`, `OBP1`, `WX`, `WY`) are all modelled. Not modelled: LY=153 reading 0 early. The edge positions were calibrated against the Mooneye ROMs rather than derived from hardware documentation.
 - **Mooneye acceptance suite.** All 66 DMG-ABC and generic Mooneye acceptance ROMs pass (PPU, timer, CPU/instruction timing, OAM DMA, interrupts, serial, bits, and DMG-ABC boot state). The 10 boot-state ROMs for other hardware revisions (`dmg0`, `mgb`, `sgb`, `sgb2`) are not targeted.
-- **MBC1, MBC2, MBC3 (including the real-time clock) and MBC5 are supported.** MBC6/MBC7/HuC cartridges are rejected with a clear error.
+- **MBC1, MBC2, MBC3 (including the real-time clock), MBC5, MBC6, MBC7 (93LC56 EEPROM + centered accelerometer), HuC1 and HuC3 are supported.** Unsupported cartridge types are rejected with a clear error.
 - **Game Boy Color is supported.** CGB-only (`0xC0`) and CGB-enhanced (`0x80`) cartridges boot in CGB mode with double-speed switching (`KEY1` + `STOP`), VRAM banking (`VBK`), WRAM banking (`SVBK` + echo RAM), 15-bit BG/OBJ colour palettes (`BCPS`/`BCPD`, `OCPS`/`OCPD`), CGB tile/window attributes, OAM-index vs `OPRI` sprite priority, and GDMA/HBlank DMA (`HDMA1`–`HDMA5`). DMG-only cartridges run in DMG mode so existing DMG hardware tests stay bit-identical.
 
 ## Testing
@@ -301,7 +301,7 @@ uv run pytest -m blargg  # real hardware test ROMs (after uv run python scripts/
 | First-run compile | Warm/cold detection keyed to the source hash, the child-process compile (progress ticks, failure reporting, abort on window close, fallback when a child cannot start), the terminal spinner (animated on a TTY, one plain line otherwise), the window spinner, and a real cold compile that must leave a warm cache |
 | PPU timing | LCD-on first line, STAT mode and LY/LYC flag edges, VRAM/OAM locking per phase for reads and writes, mode 3 length with SCX and sprites, the VBlank mode-2 STAT source, LYC flag retention while the LCD is off |
 | Timer / PPU | DIV/TIMA frequencies and overflow interrupts; tile, scroll, window, sprite priority/flip/8x16, the 10-sprites-per-line limit, STAT/LYC interrupts, LCD on/off |
-| Cartridge | Header parsing, validation, MBC1/2/3/5 banking, RAM enable and banking, echo RAM |
+| Cartridge | Header parsing, validation, MBC1/2/3/5/6/7 and HuC1/HuC3 banking, RAM enable/EEPROM, echo RAM |
 | Audio | Pitch of each channel measured by FFT of the recorded output, duty cycles, envelopes (up and down), length counters, sweep and its overflow, panning, master volume, power-off, register masks, sample rate vs emulated time, ring-buffer overflow, determinism across save states |
 | Real-time clock | Latching, field rollover, sticky day carry, halt, register writes, save-state and `.sav` round trips, offline catch-up |
 | Save states | Determinism after restore, wrong-ROM and corrupt-blob rejection |
@@ -356,7 +356,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-- MBC6/MBC7/HuC cartridge mappers
+- Sub-cycle PPU/APU edge refinements for remaining hardware edge cases
 
 ## Legal
 

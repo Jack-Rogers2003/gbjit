@@ -108,6 +108,89 @@ def test_mbc2_rom_banking_and_4bit_internal_ram() -> None:
     assert gb.read(0xA000) == 0xFF
 
 
+def test_mbc6_dual_8k_rom_and_4k_ram_windows() -> None:
+    extra = {b * 0x2000 + 0x200: bytes([b]) for b in range(16)}
+    rom = build_rom(b"", cart_type=0x20, rom_banks=8, ram_code=3, extra=extra)
+    gb = GameBoy(rom)
+    gb.write(0x2000, 3)  # ROM bank A -> $4000-$5FFF
+    gb.write(0x3000, 5)  # ROM bank B -> $6000-$7FFF
+    assert gb.read(0x4200) == 3
+    assert gb.read(0x6200) == 5
+
+    gb.write(0x0000, 0x0A)  # enable RAM
+    gb.write(0x0400, 1)  # RAM bank A -> $A000-$AFFF
+    gb.write(0x0800, 2)  # RAM bank B -> $B000-$BFFF
+    gb.write(0xA010, 0x11)
+    gb.write(0xB010, 0x22)
+    assert gb.read(0xA010) == 0x11 and gb.read(0xB010) == 0x22
+    gb.write(0x0400, 2)  # point A at bank 2
+    assert gb.read(0xA010) == 0x22
+
+
+def _mbc7_ee_pulse(gb: GameBoy, cs: int, di: int) -> int:
+    base = (cs << 7) | (di << 1)
+    gb.write(0xA080, base)
+    gb.write(0xA080, base | 0x40)  # rising CLK
+    return gb.read(0xA080) & 1
+
+
+def _mbc7_ee_send(gb: GameBoy, op_addr: int, data: int | None = None) -> int:
+    _mbc7_ee_pulse(gb, 0, 0)  # CS low resets
+    _mbc7_ee_pulse(gb, 1, 1)  # start bit
+    for shift in range(9, -1, -1):
+        _mbc7_ee_pulse(gb, 1, (op_addr >> shift) & 1)
+    if data is not None:
+        for shift in range(15, -1, -1):
+            _mbc7_ee_pulse(gb, 1, (data >> shift) & 1)
+        _mbc7_ee_pulse(gb, 0, 0)
+        return 0
+    val = 0
+    for _ in range(16):
+        val = (val << 1) | _mbc7_ee_pulse(gb, 1, 0)
+    _mbc7_ee_pulse(gb, 0, 0)
+    return val
+
+
+def test_mbc7_accelerometer_and_eeprom_round_trip() -> None:
+    gb = GameBoy(banked_rom(0x22, 16))
+    gb.write(0x2000, 4)
+    assert bank_at_4000(gb) == 4
+    assert gb.read(0xA020) == 0xFF  # locked until both enables are set
+    gb.write(0x0000, 0x0A)
+    gb.write(0x4000, 0x40)
+    assert (gb.read(0xA020) | (gb.read(0xA030) << 8)) == 0x81D0
+    assert (gb.read(0xA040) | (gb.read(0xA050) << 8)) == 0x81D0
+
+    _mbc7_ee_send(gb, 0b00_11000000)  # EWEN (write enable)
+    _mbc7_ee_send(gb, (0b01 << 8) | 0x05, 0xCAFE)  # WRITE addr 5
+    assert _mbc7_ee_send(gb, (0b10 << 8) | 0x05) == 0xCAFE  # READ addr 5
+    assert gb.save_ram()[0x05 * 2 : 0x05 * 2 + 2] == b"\xca\xfe"
+
+
+def test_huc1_and_huc3_banking_and_modes() -> None:
+    huc1 = GameBoy(banked_rom(0xFF, 64, ram_code=3))
+    huc1.write(0x2000, 0x25)
+    assert bank_at_4000(huc1) == 0x25
+    huc1.write(0x4000, 2)
+    huc1.write(0xA005, 0x33)
+    huc1.write(0x4000, 0)
+    assert huc1.read(0xA005) == 0
+    huc1.write(0x4000, 2)
+    assert huc1.read(0xA005) == 0x33
+    huc1.write(0x0000, 0x0E)  # IR mode
+    assert huc1.read(0xA000) == 0xC0
+
+    huc3 = GameBoy(banked_rom(0xFE, 64, ram_code=3))
+    huc3.write(0x2000, 0x2A)
+    assert bank_at_4000(huc3) == 0x2A
+    huc3.write(0x0000, 0x0A)
+    huc3.write(0x4000, 1)
+    huc3.write(0xA001, 0x77)
+    assert huc3.read(0xA001) == 0x77
+    huc3.write(0x0000, 0x0D)  # HuC3 command/status mode
+    assert huc3.read(0xA000) == 0x01
+
+
 def test_echo_ram_mirrors_work_ram() -> None:
     gb = GameBoy(banked_rom(0x00, 2))
     gb.write(0xC123, 0x5A)
