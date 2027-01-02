@@ -150,3 +150,21 @@ def test_websocket_session_stream(client: TestClient) -> None:
 
     with pytest.raises(WebSocketDisconnect), client.websocket_connect("/sessions/missing/stream"):
         pass
+
+
+def test_websocket_link_cable_relay(client: TestClient) -> None:
+    with client.websocket_connect("/link/room1") as ws_a:
+        assert ws_a.receive_json() == {"type": "peer", "connected": False}
+        with client.websocket_connect("/link/room1") as ws_b:
+            assert ws_a.receive_json() == {"type": "peer", "connected": True}
+            assert ws_b.receive_json() == {"type": "peer", "connected": True}
+
+            with pytest.raises(WebSocketDisconnect), client.websocket_connect("/link/room1"):
+                pass
+
+            ws_a.send_json({"type": "serial", "byte": 0x5A})
+            assert ws_b.receive_json() == {"type": "serial", "byte": 0x5A}
+            ws_b.send_json({"type": "serial", "byte": 0xA5})
+            assert ws_a.receive_json() == {"type": "serial", "byte": 0xA5}
+
+        assert ws_a.receive_json() == {"type": "peer", "connected": False}
