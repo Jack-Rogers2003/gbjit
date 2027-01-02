@@ -72,7 +72,10 @@ from .state import (
     SCREEN_H,
     SCREEN_W,
     SERIAL_BASE,
+    SERIAL_IN,
     SERIAL_LEN,
+    SERIAL_OUT_BYTE,
+    SERIAL_OUT_READY,
     SP,
     SQ_ON,
     STATE_SIZE,
@@ -176,6 +179,7 @@ class GameBoy:
         s[APU_POWER] = 1
         s[CH1 + SQ_ON] = 1
         self._audio_read = 0
+        s[SERIAL_IN] = 0xFF
         s[DIV_COUNTER] = 0xABCC
         s[PPU_MODE] = 1
         self.mem[0xFF44] = 0
@@ -241,6 +245,28 @@ class GameBoy:
     def serial_output(self) -> bytes:
         n = int(self.s[SERIAL_LEN])
         return bytes(self.mem[SERIAL_BASE : SERIAL_BASE + n])
+
+    def pop_serial_out(self) -> int | None:
+        """Return and clear the last byte sent by an internal-clock serial transfer."""
+        if not self.s[SERIAL_OUT_READY]:
+            return None
+        self.s[SERIAL_OUT_READY] = 0
+        return int(self.s[SERIAL_OUT_BYTE]) & 0xFF
+
+    def receive_serial(self, byte: int) -> None:
+        """Deliver an incoming link-cable byte.
+
+        If an external-clock transfer is armed (SC bit 7 set, bit 0 clear),
+        completes the transfer immediately and raises the serial interrupt.
+        Otherwise stages ``byte`` for the next internal-clock transfer.
+        """
+        byte &= 0xFF
+        if (int(self.mem[0xFF02]) & 0x81) == 0x80:
+            self.mem[0xFF01] = byte
+            self.mem[0xFF02] = int(self.mem[0xFF02]) & 0x7F
+            self.mem[0xFF0F] = int(self.mem[0xFF0F]) | 0x08
+        else:
+            self.s[SERIAL_IN] = byte
 
     # ------------------------------------------------------------------ video
     def shades(self) -> NDArray[np.uint8]:

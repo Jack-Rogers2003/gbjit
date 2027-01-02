@@ -37,6 +37,8 @@ from .state import (
     DMA_SRC,
     ELAPSED,
     SERIAL_BITS,
+    SERIAL_IN,
+    SERIAL_OUT_READY,
     SPEED,
     SYNCED,
 )
@@ -91,7 +93,9 @@ def serial_step(m: NDArray[np.uint8], s: NDArray[np.int64], cycles: int) -> None
     rem -= edges
     if rem <= 0:
         s[SERIAL_BITS] = 0
-        m[0xFF01] = 0xFF
+        m[0xFF01] = int(s[SERIAL_IN]) & 0xFF
+        s[SERIAL_IN] = 0xFF
+        s[SERIAL_OUT_READY] = 1
         m[0xFF02] = int(m[0xFF02]) & 0x7F
         m[0xFF0F] = int(m[0xFF0F]) | 0x08
     else:

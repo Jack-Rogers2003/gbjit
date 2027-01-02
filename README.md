@@ -196,6 +196,7 @@ flowchart LR
 | `core.py` | The frame loops. The only functions Python calls in the hot path |
 | `_views.py` | Zero-overhead array views (see below) |
 | `emulator.py` | `GameBoy`: Python-facing wrapper, save states, input, DMG LUT / CGB RGB output |
+| `link.py` | `LinkCable`: lockstep serial byte exchange between two `GameBoy` instances |
 | `headless.py`, `mooneye.py`, `cli.py`, `display.py` | Blargg/serial test runner, Mooneye register-verdict runner, CLI, pygame front-end |
 | `precompile.py`, `_cache.py`, `_jit.py` | Child-process first-run compilation with spinner, source-hashed cache dir, JIT decorators |
 | `service/` | REST API, SQLite/blob storage, session manager |
@@ -331,7 +332,7 @@ Separately, [`.github/workflows/pages.yml`](.github/workflows/pages.yml) builds 
 src/gbjit/
   cpu.py  mmu.py  ppu.py  timer.py  apu.py  rtc.py  timing.py  core.py   compiled emulation core
   _views.py  _jit.py  _cache.py  state.py                                array views, jit flags, cache key, state layout
-  emulator.py  cartridge.py  romtools.py  audio.py                       Python-facing API, header parsing, test-ROM builders, WAV recording
+  emulator.py  cartridge.py  romtools.py  audio.py  link.py             Python-facing API, header parsing, test-ROM builders, WAV recording, link cable
   headless.py  mooneye.py  bench.py  png.py  precompile.py               test runners, benchmark, PNG encoder, first-run compiler
   cli.py  display.py                                                     command line and pygame front-end
   service/  app.py  storage.py  sessions.py                              HTTP service
@@ -356,7 +357,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-- Link-cable / multiplayer serial support
+- Browser-side multiplayer link over WebSockets
 
 ## Legal
 
