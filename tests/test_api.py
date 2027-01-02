@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
+from starlette.websockets import WebSocketDisconnect
 
 from gbjit import build_rom, build_serial_rom, build_workload_rom
 from gbjit.service.app import Settings, create_app
@@ -25,6 +26,13 @@ def upload(client: TestClient, rom: bytes) -> Response:
 def test_health(client: TestClient) -> None:
     body = client.get("/health").json()
     assert body["status"] == "ok" and body["sessions"] == 0
+
+
+def test_web_client_served_at_root(client: TestClient) -> None:
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    assert "/stream" in resp.text
 
 
 def test_rom_library_crud(client: TestClient) -> None:
@@ -119,3 +127,26 @@ def test_unknown_ids_return_404(client: TestClient) -> None:
     assert client.post("/sessions", json={"rom_id": "missing"}).status_code == 404
     assert client.get("/roms/missing/states").status_code == 404
     assert client.post("/roms/missing/run").status_code == 404
+
+
+def test_websocket_session_stream(client: TestClient) -> None:
+    rom_id = upload(client, build_workload_rom()).json()["id"]
+    sid = client.post("/sessions", json={"rom_id": rom_id}).json()["id"]
+
+    with client.websocket_connect(f"/sessions/{sid}/stream") as ws:
+        ws.send_json({"frames": 3, "press": ["a"]})
+        frame = ws.receive_bytes()
+        assert len(frame) == 160 * 144 * 3
+
+        ws.send_json({"frames": 501})
+        err = ws.receive_json()
+        assert "error" in err
+
+        ws.send_json({"frames": 2, "release": ["a"]})
+        frame2 = ws.receive_bytes()
+        assert len(frame2) == 160 * 144 * 3
+
+    assert client.get(f"/sessions/{sid}").json()["frame"] == 5
+
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect("/sessions/missing/stream"):
+        pass

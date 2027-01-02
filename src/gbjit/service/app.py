@@ -22,13 +22,15 @@ Endpoint summary (see the README for curl examples)::
 
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Literal, TypeAlias
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .. import __version__
 from ..audio import encode_wav, record
@@ -171,6 +173,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return GameBoy(storage.read_rom(rom_id))
 
     # ------------------------------------------------------------------- health
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def web_client() -> HTMLResponse:
+        html = Path(__file__).with_name("client.html").read_text(encoding="utf-8")
+        return HTMLResponse(html)
+
     @app.get("/health")
     def health() -> dict[str, object]:
         return {"status": "ok", "version": __version__, "sessions": len(sessions)}
@@ -305,6 +312,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with session.lock:
             rgb = session.gb.rgb()
         return Response(encode_png(rgb, scale), media_type="image/png")
+
+    @app.websocket("/sessions/{sid}/stream")
+    async def session_stream(websocket: WebSocket, sid: str) -> None:
+        """Stream raw 160x144 RGB24 frames in response to JSON step/input messages."""
+        session = sessions.get(sid)
+        if session is None:
+            await websocket.close(code=1008, reason=f"session {sid!r} not found or expired")
+            return
+        await websocket.accept()
+
+        def step_and_capture(req: StepRequest) -> bytes:
+            with session.lock:
+                session.gb.press(*req.press)
+                session.gb.release(*req.release)
+                session.gb.run_frames(req.frames)
+                return session.gb.rgb().tobytes()
+
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                try:
+                    req = StepRequest.model_validate_json(raw)
+                    if req.frames > cfg.max_frames:
+                        raise ValueError(f"frames may not exceed {cfg.max_frames}")
+                except (ValidationError, ValueError) as exc:
+                    await websocket.send_json({"error": str(exc)})
+                    continue
+                if sessions.get(sid) is None:
+                    await websocket.close(code=1008, reason=f"session {sid!r} expired")
+                    return
+                frame = await asyncio.to_thread(step_and_capture, req)
+                await websocket.send_bytes(frame)
+        except WebSocketDisconnect:
+            return
 
     @app.delete("/sessions/{sid}", status_code=204)
     def delete_session(sid: str) -> Response:

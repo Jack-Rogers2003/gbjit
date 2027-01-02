@@ -112,6 +112,7 @@ Everything is plain HTTP and JSON (screenshots are PNG). Interactive OpenAPI doc
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/` | Browser-based WebSocket client for remote sessions |
 | `POST` | `/roms` | Upload a ROM (raw body). Validated, content-addressed, idempotent |
 | `GET` / `DELETE` | `/roms`, `/roms/{id}` | List, inspect, delete (deleting a ROM also deletes its states) |
 | `POST` | `/roms/{id}/run?frames=N` | **Headless run**: returns the serial output, a pass/fail verdict, fps and a screen hash |
@@ -120,6 +121,7 @@ Everything is plain HTTP and JSON (screenshots are PNG). Interactive OpenAPI doc
 | `POST` | `/sessions` | Start an emulation session (optionally from a stored state) |
 | `POST` | `/sessions/{sid}/step` | Press/release buttons and advance N frames |
 | `GET` | `/sessions/{sid}/screen.png` | Current screen |
+| `WS` | `/sessions/{sid}/stream` | Stream raw 160x144 RGB24 frames for JSON step/input messages |
 | `POST` | `/sessions/{sid}/states` | **Save the session** to storage |
 | `POST` | `/sessions/{sid}/load` | Restore a stored state into the session |
 | `GET` / `DELETE` | `/states/{id}`, `/roms/{id}/states` | Download, list, delete saved states |
@@ -354,7 +356,7 @@ VS Code: open the folder and accept the recommended extensions (Python, Ruff, ty
 
 ## Roadmap
 
-WebSocket streaming of frames from sessions.
+- MBC6/MBC7/HuC cartridge mappers
 
 ## Legal
 
