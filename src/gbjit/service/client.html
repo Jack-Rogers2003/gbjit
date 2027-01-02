@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>gbjit — Remote Session Client</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1117;
+      --card: #181c24;
+      --border: #2a3140;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --ok: #3fb950;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    .shell {
+      width: 100%;
+      max-width: 560px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.75rem;
+      margin-bottom: 0.9rem;
+    }
+    h1 { font-size: 1.15rem; margin: 0; }
+    .meta { font-size: 0.82rem; color: var(--muted); }
+    .screen-wrap {
+      background: #081820;
+      border: 2px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      aspect-ratio: 160 / 144;
+      display: grid;
+      place-items: center;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      display: block;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.9rem;
+      align-items: center;
+    }
+    select, button, .file-btn {
+      background: #21262d;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    select { max-width: 180px; }
+    button:hover, .file-btn:hover, select:hover { border-color: var(--accent); }
+    button.primary { background: #1f6feb; border-color: #388bfd; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .file-btn input { display: none; }
+    .pad {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 1rem;
+      gap: 1rem;
+      user-select: none;
+    }
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 38px);
+      grid-template-rows: repeat(3, 38px);
+      gap: 4px;
+    }
+    .dpad button, .ab button, .sys button {
+      padding: 0;
+      display: grid;
+      place-items: center;
+      font-weight: 600;
+    }
+    .dpad .empty { visibility: hidden; }
+    .ab { display: flex; gap: 0.6rem; }
+    .ab button { width: 46px; height: 46px; border-radius: 50%; }
+    .sys { display: flex; gap: 0.5rem; }
+    .sys button { padding: 0.35rem 0.65rem; font-size: 0.75rem; }
+    .status {
+      margin-top: 0.75rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <h1>gbjit <span class="meta">Remote WebSocket Session</span></h1>
+      <span class="meta" id="fps">disconnected</span>
+    </header>
+
+    <div class="screen-wrap">
+      <canvas id="screen" width="160" height="144"></canvas>
+    </div>
+
+    <div class="toolbar">
+      <select id="rom-select" aria-label="ROM library"></select>
+      <label class="file-btn">Upload .gb/.gbc<input type="file" id="rom-file" accept=".gb,.gbc" /></label>
+      <button class="primary" id="btn-connect">Connect</button>
+      <button id="btn-save" disabled>Save</button>
+      <button id="btn-load" disabled>Load</button>
+    </div>
+
+    <div class="pad">
+      <div class="dpad">
+        <span class="empty"></span>
+        <button data-btn="up">▲</button>
+        <span class="empty"></span>
+        <button data-btn="left">◀</button>
+        <span class="empty"></span>
+        <button data-btn="right">▶</button>
+        <span class="empty"></span>
+        <button data-btn="down">▼</button>
+        <span class="empty"></span>
+      </div>
+      <div class="sys">
+        <button data-btn="select">SELECT</button>
+        <button data-btn="start">START</button>
+      </div>
+      <div class="ab">
+        <button data-btn="b">B</button>
+        <button data-btn="a">A</button>
+      </div>
+    </div>
+
+    <div class="status">
+      <span id="status-text">Select or upload a ROM</span>
+      <span class="meta">Arrows/WASD · X=A Z=B · Enter=Start</span>
+    </div>
+  </main>
+
+  <script>
+    const canvas = document.getElementById("screen");
+    const ctx = canvas.getContext("2d");
+    const imgData = ctx.createImageData(160, 144);
+    const romSelect = document.getElementById("rom-select");
+    const connectBtn = document.getElementById("btn-connect");
+    const saveBtn = document.getElementById("btn-save");
+    const loadBtn = document.getElementById("btn-load");
+    const fpsEl = document.getElementById("fps");
+    const statusEl = document.getElementById("status-text");
+
+    const KEYMAP = {
+      ArrowRight: "right", KeyD: "right",
+      ArrowLeft: "left", KeyA: "left",
+      ArrowUp: "up", KeyW: "up",
+      ArrowDown: "down", KeyS: "down",
+      KeyX: "a", KeyZ: "b",
+      Enter: "start", ShiftLeft: "select", ShiftRight: "select", Backspace: "select",
+    };
+
+    const heldKeys = new Set();
+    const pointerBtns = new Set();
+    let sentButtons = new Set();
+    let ws = null;
+    let sessionId = null;
+    let lastStateId = null;
+    let inFlight = false;
+    let frames = 0, fpsAcc = 0, lastT = performance.now();
+
+    function currentButtons() {
+      const next = new Set(pointerBtns);
+      for (const code of heldKeys) {
+        if (KEYMAP[code]) next.add(KEYMAP[code]);
+      }
+      return next;
+    }
+
+    async function refreshRoms(selectId = null) {
+      const resp = await fetch("/roms");
+      const roms = await resp.json();
+      romSelect.replaceChildren();
+      for (const r of roms) {
+        const opt = document.createElement("option");
+        opt.value = r.id;
+        opt.textContent = `${r.title || r.id} (${r.id.slice(0, 8)})`;
+        romSelect.append(opt);
+      }
+      if (selectId) romSelect.value = selectId;
+      connectBtn.disabled = roms.length === 0 && !ws;
+    }
+
+    async function disconnect() {
+      if (ws) {
+        ws.close();
+        ws = null;
+      }
+      if (sessionId) {
+        const sid = sessionId;
+        sessionId = null;
+        await fetch(`/sessions/${sid}`, { method: "DELETE" }).catch(() => {});
+      }
+      inFlight = false;
+      sentButtons.clear();
+      connectBtn.textContent = "Connect";
+      saveBtn.disabled = true;
+      loadBtn.disabled = true;
+      fpsEl.textContent = "disconnected";
+      statusEl.textContent = "Disconnected";
+    }
+
+    async function connect() {
+      const romId = romSelect.value;
+      if (!romId) return;
+      await disconnect();
+      const resp = await fetch("/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rom_id: romId }),
+      });
+      if (!resp.ok) {
+        statusEl.textContent = `Session error (${resp.status})`;
+        return;
+      }
+      const sess = await resp.json();
+      sessionId = sess.id;
+      const statesResp = await fetch(`/roms/${romId}/states`);
+      const states = statesResp.ok ? await statesResp.json() : [];
+      lastStateId = states.length ? states[0].id : null;
+
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/sessions/${sessionId}/stream`);
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => {
+        connectBtn.textContent = "Disconnect";
+        saveBtn.disabled = false;
+        loadBtn.disabled = !lastStateId;
+        statusEl.textContent = `Session ${sessionId}`;
+      };
+      ws.onmessage = (ev) => {
+        inFlight = false;
+        if (typeof ev.data === "string") {
+          statusEl.textContent = ev.data;
+          return;
+        }
+        const src = new Uint8Array(ev.data);
+        const dst = imgData.data;
+        for (let i = 0, j = 0; i < 160 * 144; i++, j += 3) {
+          const p = i * 4;
+          dst[p] = src[j];
+          dst[p + 1] = src[j + 1];
+          dst[p + 2] = src[j + 2];
+          dst[p + 3] = 255;
+        }
+        ctx.putImageData(imgData, 0, 0);
+        frames++;
+      };
+      ws.onclose = () => {
+        if (ws) void disconnect();
+      };
+    }
+
+    connectBtn.addEventListener("click", () => {
+      if (ws) void disconnect();
+      else void connect();
+    });
+
+    document.getElementById("rom-file").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const resp = await fetch("/roms", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: await file.arrayBuffer(),
+      });
+      if (!resp.ok) {
+        statusEl.textContent = `Upload failed (${resp.status})`;
+        return;
+      }
+      const rom = await resp.json();
+      await refreshRoms(rom.id);
+      statusEl.textContent = `Uploaded ${rom.title || file.name}`;
+    });
+
+    saveBtn.addEventListener("click", async () => {
+      if (!sessionId) return;
+      const resp = await fetch(`/sessions/${sessionId}/states`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: `ws-${new Date().toISOString()}` }),
+      });
+      if (resp.ok) {
+        const st = await resp.json();
+        lastStateId = st.id;
+        loadBtn.disabled = false;
+        statusEl.textContent = `Saved state ${st.id.slice(0, 8)}`;
+      }
+    });
+
+    loadBtn.addEventListener("click", async () => {
+      if (!sessionId || !lastStateId) return;
+      const resp = await fetch(`/sessions/${sessionId}/load`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ state_id: lastStateId }),
+      });
+      if (resp.ok) statusEl.textContent = `Loaded state ${lastStateId.slice(0, 8)}`;
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (KEYMAP[e.code]) {
+        e.preventDefault();
+        heldKeys.add(e.code);
+      }
+    });
+    window.addEventListener("keyup", (e) => {
+      heldKeys.delete(e.code);
+    });
+    window.addEventListener("blur", () => {
+      heldKeys.clear();
+      pointerBtns.clear();
+    });
+    for (const el of document.querySelectorAll("[data-btn]")) {
+      const btn = el.dataset.btn;
+      el.addEventListener("pointerdown", (e) => { e.preventDefault(); pointerBtns.add(btn); });
+      const up = () => pointerBtns.delete(btn);
+      el.addEventListener("pointerup", up);
+      el.addEventListener("pointercancel", up);
+      el.addEventListener("pointerleave", up);
+    }
+
+    function loop(now) {
+      const dt = Math.min(50, now - lastT);
+      lastT = now;
+      if (ws && ws.readyState === WebSocket.OPEN && !inFlight) {
+        const next = currentButtons();
+        const press = [...next].filter((b) => !sentButtons.has(b));
+        const release = [...sentButtons].filter((b) => !next.has(b));
+        sentButtons = next;
+        inFlight = true;
+        ws.send(JSON.stringify({ frames: 1, press, release }));
+      }
+      fpsAcc += dt;
+      if (fpsAcc >= 500) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          fpsEl.textContent = `${(frames * 1000 / fpsAcc).toFixed(1)} fps`;
+        }
+        frames = 0;
+        fpsAcc = 0;
+      }
+      requestAnimationFrame(loop);
+    }
+
+    void refreshRoms();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
