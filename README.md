@@ -316,7 +316,7 @@ Test ROMs are downloaded by a script and never committed.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four parallel stages gated on lint:
 
 1. **Lint and types**: `ruff check`, `ruff format --check`, `ty check`, all via `uv run` against the committed `uv.lock`.
-2. **Test suite** on Python 3.11, 3.12 and 3.13: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q` suite plus `gbjit test` on Python 3.12.
+2. **Test suite** on Python 3.11, 3.12 and 3.13: caches compiled Numba kernels and community test ROMs, then runs the full `pytest -q -n auto` suite plus `gbjit test` on every matrix version.
 3. **Benchmark report**: runs `benchmarks/bench.py --all --frames 200 --baseline-frames 2 --threads 2 --llvm-summary` across DMG and CGB workloads and publishes the Markdown table and LLVM IR summary to the job summary.
 4. **WASM build**: verifies `scripts/build_wasm.py` compiles and links `core.wasm` from Numba's LLVM IR via `llc` + `wasm-ld`.
 5. **Container**: builds the image and smoke-tests the running service's `/health` endpoint.

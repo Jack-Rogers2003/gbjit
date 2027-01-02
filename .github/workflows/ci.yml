@@ -58,12 +58,15 @@ jobs:
         if: steps.roms-cache.outputs.cache-hit != 'true'
         run: python3 scripts/fetch_test_roms.py
       - run: uv sync --locked --all-extras
+      - name: Warm numba cache before parallel test workers
+        run: uv run python -c "import gbjit; gbjit.warmup()"
+        env:
+          NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba-cache
       - name: Run full pytest suite
-        run: uv run pytest -q
+        run: uv run pytest -q -n auto
         env:
           NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba-cache
       - name: Run headless CLI ROM runner
-        if: matrix.python == '3.12'
         run: uv run gbjit test $(ls tests/roms/*.gb | grep -v dmg-acid2) --max-frames 6000 -v
         env:
           NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba-cache
